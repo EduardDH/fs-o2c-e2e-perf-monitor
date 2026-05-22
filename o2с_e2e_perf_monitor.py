@@ -93,8 +93,8 @@ def aggregate_xi_per_country(rows):
     rows: iterable of (ob_system, message_count, avg_time, median_time).
     Returns dict: country -> {'message_count', 'xi_avg_seconds', 'xi_median_seconds'}.
     Rows with message_count None or <=0 are skipped entirely.
-    None values in avg_time/median_time are skipped from that metric's numerator.
-    The denominator is always the total message_count, not just rows with non-None values.
+    None values in avg_time/median_time are skipped from that metric's numerator
+    and from that metric's denominator (so a missing value never dilutes the avg).
     """
     accum = {}
     for ob_system, message_count, avg_time, median_time in rows:
@@ -104,22 +104,25 @@ def aggregate_xi_per_country(rows):
         bucket = accum.setdefault(country, {
             "message_count": 0,
             "_avg_num": 0.0,
+            "_avg_den": 0,
             "_median_num": 0.0,
+            "_median_den": 0,
         })
         n = int(message_count)
         bucket["message_count"] += n
         if avg_time is not None:
             bucket["_avg_num"] += float(avg_time) * n
+            bucket["_avg_den"] += n
         if median_time is not None:
             bucket["_median_num"] += float(median_time) * n
+            bucket["_median_den"] += n
 
     out = {}
     for country, b in accum.items():
-        message_count = b["message_count"]
         out[country] = {
-            "message_count": message_count,
-            "xi_avg_seconds": (b["_avg_num"] / message_count) if message_count > 0 else None,
-            "xi_median_seconds": (b["_median_num"] / message_count) if message_count > 0 else None,
+            "message_count": b["message_count"],
+            "xi_avg_seconds": (b["_avg_num"] / b["_avg_den"]) if b["_avg_den"] > 0 else None,
+            "xi_median_seconds": (b["_median_num"] / b["_median_den"]) if b["_median_den"] > 0 else None,
         }
     return out
 

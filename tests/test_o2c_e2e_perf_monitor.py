@@ -97,5 +97,5 @@ def test_aggregate_xi_per_country_handles_null_times():
     ]
     agg = o2c.aggregate_xi_per_country(rows)
     # avg uses only the row that had a non-null avg; weighted by its own count
-    assert agg["AR"]["xi_avg_seconds"] == pytest.approx((10*2.0) / 20)
-    assert agg["AR"]["xi_median_seconds"] == pytest.approx((10*1.0) / 20)
+    assert agg["AR"]["xi_avg_seconds"] == pytest.approx((10*2.0) / 10)
+    assert agg["AR"]["xi_median_seconds"] == pytest.approx((10*1.0) / 10)
