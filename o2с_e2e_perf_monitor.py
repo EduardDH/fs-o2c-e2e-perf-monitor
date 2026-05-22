@@ -153,12 +153,11 @@ class BQWriter:
         if not self._rows:
             logging.warning("BQWriter.flush: no rows to insert.")
             return
-        rows_to_insert = list(self._rows)
-        errors = self._client.insert_rows_json(self._table_id, rows_to_insert)
+        errors = self._client.insert_rows_json(self._table_id, self._rows)
         if errors:
             logging.error("BigQuery insert errors: %s", errors)
             raise RuntimeError(f"BigQuery insert failed: {errors}")
-        logging.info("Inserted %d rows into %s", len(rows_to_insert), self._table_id)
+        logging.info("Inserted %d rows into %s", len(self._rows), self._table_id)
         self._rows.clear()
 
 

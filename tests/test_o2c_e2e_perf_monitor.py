@@ -119,7 +119,8 @@ def test_bq_writer_row_format_and_flush():
         def __init__(self):
             self.calls = []
         def insert_rows_json(self, table_id, rows):
-            self.calls.append((table_id, rows))
+            # Make a copy of rows list to preserve it for inspection after flush() clears self._rows
+            self.calls.append((table_id, list(rows)))
             return []  # no errors
 
     fake = FakeClient()
