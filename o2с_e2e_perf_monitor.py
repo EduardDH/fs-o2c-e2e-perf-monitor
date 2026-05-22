@@ -58,6 +58,15 @@ def resolve_month(arg):
         raise ValueError(f"invalid month value: {month}")
     return date(year, month, 1)
 
+
+def _first_of_next_month(month_date):
+    """Return the first day of the month after ``month_date``.
+
+    Uses the day-28 + 4-day trick so the addition always lands in the next
+    month regardless of which month we started in.
+    """
+    return (month_date.replace(day=28) + timedelta(days=4)).replace(day=1)
+
 # --- Database Query Functions ---
 # These functions fetch raw data from the HANA database.
 # Error handling is added to return an empty list to prevent crashes.
@@ -187,7 +196,7 @@ def fetch_xi_performance_metrics(cursor, month_date):
     Avg and Median processing time (in seconds) for OB_SYSTEMs matching
     '*_ORDERS_*' or '*_SO_*', over messages with EXETIMEST in the target month.
     """
-    next_month = (month_date.replace(day=28) + timedelta(days=4)).replace(day=1)
+    next_month = _first_of_next_month(month_date)
     start_str = month_date.strftime('%Y%m%d') + '000000'
     end_str = next_month.strftime('%Y%m%d') + '000000'
 
@@ -230,7 +239,7 @@ def fetch_xi_performance_metrics(cursor, month_date):
 
 def fetch_brim_rating_jobs_runtime(cursor, month_date):
     """BRIM Rating jobs runtime per country across the target month."""
-    next_month = (month_date.replace(day=28) + timedelta(days=4)).replace(day=1)
+    next_month = _first_of_next_month(month_date)
     start_str = month_date.strftime('%Y%m%d')
     end_str = next_month.strftime('%Y%m%d')
 
