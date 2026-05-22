@@ -56,3 +56,46 @@ def test_resolve_month_invalid_format():
 def test_resolve_month_invalid_month_value():
     with pytest.raises(ValueError):
         o2c.resolve_month("202613")
+
+
+def test_aggregate_xi_per_country_weighted_average():
+    rows = [
+        ("XX_SO_AR_PROD", 100, 2.0, 1.5),
+        ("YY_SO_AR_TEST", 50,  4.0, 3.0),
+        ("GLOVO_DE_X", 200, 1.0, 0.5),
+    ]
+    agg = o2c.aggregate_xi_per_country(rows)
+    # AR: (100*2 + 50*4) / 150 = 400/150
+    assert agg["AR"]["xi_avg_seconds"] == pytest.approx(400 / 150)
+    assert agg["AR"]["xi_median_seconds"] == pytest.approx((100*1.5 + 50*3.0) / 150)
+    assert agg["AR"]["message_count"] == 150
+    assert agg["DE"]["xi_avg_seconds"] == pytest.approx(1.0)
+    assert agg["DE"]["message_count"] == 200
+
+
+def test_aggregate_xi_per_country_skips_zero_and_none_counts():
+    rows = [
+        ("XX_SO_AR_PROD", 0,    2.0, 1.5),
+        ("YY_SO_AR_TEST", None, 4.0, 3.0),
+        ("ZZ_SO_AR_REAL", 10,   1.0, 0.5),
+    ]
+    agg = o2c.aggregate_xi_per_country(rows)
+    assert agg["AR"]["message_count"] == 10
+    assert agg["AR"]["xi_avg_seconds"] == pytest.approx(1.0)
+
+
+def test_aggregate_xi_per_country_unknown_country_bucket():
+    rows = [("WEIRD_NAME", 10, 2.0, 1.0)]
+    agg = o2c.aggregate_xi_per_country(rows)
+    assert agg["UNKNOWN"]["message_count"] == 10
+
+
+def test_aggregate_xi_per_country_handles_null_times():
+    rows = [
+        ("XX_SO_AR_A", 10, None, 1.0),
+        ("YY_SO_AR_B", 10, 2.0,  None),
+    ]
+    agg = o2c.aggregate_xi_per_country(rows)
+    # avg uses only the row that had a non-null avg; weighted by its own count
+    assert agg["AR"]["xi_avg_seconds"] == pytest.approx((10*2.0) / 20)
+    assert agg["AR"]["xi_median_seconds"] == pytest.approx((10*1.0) / 20)
