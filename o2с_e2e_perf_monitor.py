@@ -127,6 +127,62 @@ def aggregate_xi_per_country(rows):
     return out
 
 
+class BQWriter:
+    """Buffers rows for a single streaming insert into the fact table."""
+
+    def __init__(self, client, project_id, dataset_id):
+        self._client = client
+        self._table_id = f"{project_id}.{dataset_id}.o2c_metric_snapshots"
+        self._rows = []
+
+    def add_row(self, *, month, country, sid, flow, stage_code,
+                avg_seconds, order_count, runtime_seconds, load_id):
+        self._rows.append({
+            "month": month.isoformat(),
+            "country": country,
+            "sid": sid,
+            "flow": flow,
+            "stage_code": stage_code,
+            "avg_seconds": float(avg_seconds) if avg_seconds is not None else None,
+            "order_count": int(order_count) if order_count is not None else None,
+            "runtime_seconds": float(runtime_seconds) if runtime_seconds is not None else None,
+            "load_id": load_id,
+        })
+
+    def flush(self):
+        if not self._rows:
+            logging.warning("BQWriter.flush: no rows to insert.")
+            return
+        rows_to_insert = list(self._rows)
+        errors = self._client.insert_rows_json(self._table_id, rows_to_insert)
+        if errors:
+            logging.error("BigQuery insert errors: %s", errors)
+            raise RuntimeError(f"BigQuery insert failed: {errors}")
+        logging.info("Inserted %d rows into %s", len(rows_to_insert), self._table_id)
+        self._rows.clear()
+
+
+class _DryRunWriter:
+    """Stand-in for BQWriter that prints rows instead of inserting them."""
+
+    def __init__(self):
+        self._count = 0
+
+    def add_row(self, *, month, country, sid, flow, stage_code,
+                avg_seconds, order_count, runtime_seconds, load_id):
+        self._count += 1
+        print(
+            f"[DRY-RUN] INSERT o2c_metric_snapshots VALUES("
+            f"month={month.isoformat()}, country={country}, sid={sid}, flow={flow}, "
+            f"stage_code={stage_code}, avg_seconds={avg_seconds}, "
+            f"order_count={order_count}, runtime_seconds={runtime_seconds}, "
+            f"load_id={load_id})"
+        )
+
+    def flush(self):
+        print(f"[DRY-RUN] flush() called: {self._count} rows would be inserted")
+
+
 def fetch_xi_performance_metrics(cursor):
     """
     Calculates Avg and Median processing time (in seconds) for OB_SYSTEMs

@@ -99,3 +99,74 @@ def test_aggregate_xi_per_country_handles_null_times():
     # avg uses only the row that had a non-null avg; weighted by its own count
     assert agg["AR"]["xi_avg_seconds"] == pytest.approx((10*2.0) / 10)
     assert agg["AR"]["xi_median_seconds"] == pytest.approx((10*1.0) / 10)
+
+
+def test_dry_run_writer_add_row_and_flush(capsys):
+    w = o2c._DryRunWriter()
+    w.add_row(
+        month=date(2026, 4, 1), country="AR", sid="DP1", flow="brim",
+        stage_code="rating", avg_seconds=1.25, order_count=100,
+        runtime_seconds=125.0, load_id="abc",
+    )
+    w.flush()
+    captured = capsys.readouterr().out
+    assert "AR" in captured and "rating" in captured
+    assert "1 rows" in captured
+
+
+def test_bq_writer_row_format_and_flush():
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+        def insert_rows_json(self, table_id, rows):
+            self.calls.append((table_id, rows))
+            return []  # no errors
+
+    fake = FakeClient()
+    w = o2c.BQWriter(fake, project_id="P", dataset_id="D")
+    w.add_row(
+        month=date(2026, 4, 1), country="AR", sid="DP1", flow="brim",
+        stage_code="rating", avg_seconds=1.25, order_count=100,
+        runtime_seconds=125.0, load_id="abc",
+    )
+    w.add_row(
+        month=date(2026, 4, 1), country="DE", sid="DP1", flow="xi",
+        stage_code="xi_avg", avg_seconds=2.5, order_count=200,
+        runtime_seconds=None, load_id="abc",
+    )
+    w.flush()
+
+    assert len(fake.calls) == 1
+    table_id, rows = fake.calls[0]
+    assert table_id == "P.D.o2c_metric_snapshots"
+    assert rows[0] == {
+        "month": "2026-04-01",
+        "country": "AR", "sid": "DP1", "flow": "brim",
+        "stage_code": "rating", "avg_seconds": 1.25,
+        "order_count": 100, "runtime_seconds": 125.0,
+        "load_id": "abc",
+    }
+    assert rows[1]["runtime_seconds"] is None
+    assert rows[1]["stage_code"] == "xi_avg"
+
+
+def test_bq_writer_raises_on_insert_errors():
+    class FakeClient:
+        def insert_rows_json(self, table_id, rows):
+            return [{"index": 0, "errors": [{"message": "bad row"}]}]
+    w = o2c.BQWriter(FakeClient(), project_id="P", dataset_id="D")
+    w.add_row(
+        month=date(2026, 4, 1), country="AR", sid="DP1", flow="brim",
+        stage_code="rating", avg_seconds=1.0, order_count=10,
+        runtime_seconds=10.0, load_id="x",
+    )
+    with pytest.raises(RuntimeError, match="bad row"):
+        w.flush()
+
+
+def test_bq_writer_flush_no_rows_does_not_call_client():
+    class FakeClient:
+        def insert_rows_json(self, *a, **kw):
+            raise AssertionError("should not be called")
+    w = o2c.BQWriter(FakeClient(), project_id="P", dataset_id="D")
+    w.flush()  # no exception
