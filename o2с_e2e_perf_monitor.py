@@ -182,11 +182,14 @@ class _DryRunWriter:
         print(f"[DRY-RUN] flush() called: {self._count} rows would be inserted")
 
 
-def fetch_xi_performance_metrics(cursor):
+def fetch_xi_performance_metrics(cursor, month_date):
     """
-    Calculates Avg and Median processing time (in seconds) for OB_SYSTEMs
-    matching the naming patterns '*_ORDERS_*' or '*_SO_*'.
+    Avg and Median processing time (in seconds) for OB_SYSTEMs matching
+    '*_ORDERS_*' or '*_SO_*', over messages with EXETIMEST in the target month.
     """
+    next_month = (month_date.replace(day=28) + timedelta(days=4)).replace(day=1)
+    start_str = month_date.strftime('%Y%m%d') + '000000'
+    end_str = next_month.strftime('%Y%m%d') + '000000'
 
     sql = f"""
         SELECT
@@ -207,8 +210,8 @@ def fetch_xi_performance_metrics(cursor):
         FROM SXMSPMAST h
         LEFT JOIN SXMSPEMAS i ON h.MSGGUID = i.MSGGUID
         WHERE
-            h.EXETIMEST >= TO_VARCHAR(ADD_DAYS(CURRENT_DATE, -1), 'YYYYMMDD') || '000000'
-            AND h.EXETIMEST < TO_VARCHAR(CURRENT_DATE, 'YYYYMMDD') || '000000'
+            h.EXETIMEST >= '{start_str}'
+            AND h.EXETIMEST < '{end_str}'
             AND h.MSGSTATE = '003'
             AND (
                 i.ob_system LIKE '%_ORDERS_%'
@@ -216,7 +219,7 @@ def fetch_xi_performance_metrics(cursor):
             )
         GROUP BY i.ob_system
     """
-    
+
     try:
         cursor.execute(sql)
         return cursor.fetchall()
@@ -225,12 +228,13 @@ def fetch_xi_performance_metrics(cursor):
         return []
 
 
-def fetch_brim_rating_jobs_runtime(cursor):
-    """
-    Fetches BRIM Rating jobs runtime per country for yesterday.
-    Returns list of (country, runtime_seconds) tuples.
-    """
-    sql = """
+def fetch_brim_rating_jobs_runtime(cursor, month_date):
+    """BRIM Rating jobs runtime per country across the target month."""
+    next_month = (month_date.replace(day=28) + timedelta(days=4)).replace(day=1)
+    start_str = month_date.strftime('%Y%m%d')
+    end_str = next_month.strftime('%Y%m%d')
+
+    sql = f"""
         SELECT
             substring(t.jobname, 13, 2) AS country,
             SUM(seconds_between(
@@ -238,11 +242,12 @@ def fetch_brim_rating_jobs_runtime(cursor):
                 to_timestamp(CONCAT(t.enddate, t.endtime), 'YYYYMMDDHH24MISS')
             )) AS runtime
         FROM tbtco t
-        WHERE t.jobname LIKE '8105%' 
-          AND t.strtdate = TO_VARCHAR(ADD_DAYS(CURRENT_DATE, -1), 'YYYYMMDD')
+        WHERE t.jobname LIKE '8105%'
+          AND t.strtdate >= '{start_str}'
+          AND t.strtdate < '{end_str}'
         GROUP BY substring(t.jobname, 13, 2)
     """
-    
+
     try:
         cursor.execute(sql)
         return cursor.fetchall()
@@ -251,18 +256,11 @@ def fetch_brim_rating_jobs_runtime(cursor):
         return []
 
 
-def fetch_jobmon_runtime(cursor, tcodes, month=None):
-    """
-    Fetches zbc_jobmon runtime per country and TCODE for the given month
-    (YYYYMM string) or for the previous month if ``month`` is None.
-    Returns list of (country, tcode, runtime_seconds) tuples.
-    """
+def fetch_jobmon_runtime(cursor, tcodes, month_date):
+    """zbc_jobmon runtime per (country, TCODE) for the target month."""
     if not tcodes:
         return []
-
-    month_expr = (
-        f"'{month}'" if month else "TO_VARCHAR(ADD_MONTHS(CURRENT_DATE, -1), 'YYYYMM')"
-    )
+    month_str = month_date.strftime('%Y%m')
     tcode_list = ",".join(f"'{t}'" for t in tcodes)
     sql = f"""
         SELECT
@@ -271,11 +269,10 @@ def fetch_jobmon_runtime(cursor, tcodes, month=None):
             SUM(avgdur * jobcount) AS runtime
         FROM zbc_jobmon
         WHERE
-          LEFT(startts, 6) = {month_expr}
+          LEFT(startts, 6) = '{month_str}'
           AND TCODE IN ({tcode_list})
         GROUP BY country, TCODE
     """
-
     try:
         cursor.execute(sql)
         return cursor.fetchall()
@@ -284,32 +281,24 @@ def fetch_jobmon_runtime(cursor, tcodes, month=None):
         return []
 
 
-def fetch_sd_invoiced_order_count_per_country(cursor, month=None):
+def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
     """
-    Counts unique customer purchase orders (VBAK.BSTNK) that were invoiced in
-    the given month (YYYYMM) or in the previous month if ``month`` is None,
-    grouped by country. On DP1 a single BSTNK can map to multiple sales
-    documents (AUBEL), so DISTINCT AUBEL over-counts orders by ~1.77x for AR;
-    BSTNK is the upstream e-commerce order id. Joins VBRP -> VBAK for BSTNK,
-    VBRP -> VBRK for BUKRS, and VBRK -> T001 for LAND1.
-    Returns list of (country, order_count) tuples.
+    Count of unique customer purchase orders (VBAK.BSTNK) invoiced in the
+    target month, grouped by country.
     """
-    month_expr = (
-        f"'{month}'" if month else "TO_VARCHAR(ADD_MONTHS(CURRENT_DATE, -1), 'YYYYMM')"
-    )
+    month_str = month_date.strftime('%Y%m')
     sql = f"""
         SELECT t.LAND1, COUNT(DISTINCT a.BSTNK) AS order_count
         FROM VBRP v
         JOIN VBRK k ON v.VBELN = k.VBELN
         JOIN T001 t ON k.BUKRS = t.BUKRS
         JOIN VBAK a ON v.AUBEL = a.VBELN
-        WHERE LEFT(v.ERDAT, 6) = {month_expr}
+        WHERE LEFT(v.ERDAT, 6) = '{month_str}'
           AND v.AUBEL <> ''
           AND a.BSTNK <> ''
           AND t.LAND1 IS NOT NULL AND t.LAND1 <> ''
         GROUP BY t.LAND1
     """
-
     try:
         cursor.execute(sql)
         return cursor.fetchall()
@@ -318,20 +307,14 @@ def fetch_sd_invoiced_order_count_per_country(cursor, month=None):
         return []
 
 
-def fetch_invoiced_order_count_per_country(cursor):
+def fetch_invoiced_order_count_per_country(cursor, month_date):
     """
-    Fetches total number of invoiced orders per country for previous month.
-    Queries /1FE/0GC004IT<NN> and /1FE/0RB004IT<NN> tables via UNION ALL,
-    where NN is derived from the previous month using these series:
+    Invoiced order count per country from /1FE/0GC004IT<NN> and /1FE/0RB004IT<NN>
+    tables for the target month. NN derived from the month using:
       GC: November 2025 = 01  =>  suffix = (year - 2025) * 12 + month - 10
       RB: March 2023    = 01  =>  suffix = (year - 2023) * 12 + month - 2
-    Returns list of (country, order_count) tuples.
     """
-    import datetime
-    today = datetime.date.today()
-    prev_month = today.replace(day=1) - datetime.timedelta(days=1)
-    year, month = prev_month.year, prev_month.month
-
+    year, month = month_date.year, month_date.month
     gc_suffix = (year - 2025) * 12 + month - 10
     rb_suffix = (year - 2023) * 12 + month - 2
     gc_table = f'/1FE/0GC004IT{gc_suffix:02d}'
@@ -356,8 +339,7 @@ def fetch_invoiced_order_count_per_country(cursor):
     try:
         logging.info(
             "Fetching invoiced order counts from tables: %s, %s",
-            gc_table,
-            rb_table,
+            gc_table, rb_table,
         )
         cursor.execute(sql)
         return cursor.fetchall()
