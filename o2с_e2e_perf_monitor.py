@@ -531,368 +531,154 @@ def connect_db(config):
         return None, None
 
 
-_BRIM_INVOICING_TCODE_TO_METRIC = {
-    "FKKINV_MA": "s4h.o2c.avg_invoicing_time_per_order",
-    "FKKBIX_MA": "s4h.o2c.brim.avg_billing_time_per_order",
-    "FPCOPARA": "s4h.o2c.avg_printing_time_per_order",
-    "FPY1": "s4h.o2c.avg_payment_time_per_order",
+_BRIM_INVOICING_TCODE_TO_STAGE = {
+    "FKKINV_MA": "invoicing",
+    "FKKBIX_MA": "billing",
+    "FPCOPARA":  "printing",
+    "FPY1":      "payment",
 }
 
-_SD_TCODE_TO_METRIC = {
-    "ZSD_VF06": "s4h.o2c.avg_invoicing_time_per_order",
-    "ZSD_VF31F": "s4h.o2c.avg_printing_time_per_order",
-    "FPY1": "s4h.o2c.avg_payment_time_per_order",
+_SD_TCODE_TO_STAGE = {
+    "ZSD_VF06":  "invoicing",
+    "ZSD_VF31F": "printing",
+    "FPY1":      "payment",
 }
 
 
-def _collect_sd_invoicing(cursor, gauges, sid, month=None, runtime_rows=None):
-    """Collect SD metrics (Invoicing/Printing/Payment) per country.
+def _index_by_country(rows):
+    """Convert [(country, count), ...] -> {country: int_count}."""
+    return {(r[0] or "UNKNOWN"): int(r[1] or 0) for r in rows}
 
-    Divides each TCODE runtime by the unique invoiced sales order count
-    (BSTNK from VBAK joined via VBRP/VBRK). If ``runtime_rows`` is provided
-    it is used directly (already filtered to SD tcodes); otherwise the rows
-    are fetched via ``fetch_jobmon_runtime``.
-    """
-    if runtime_rows is None:
-        sd_runtime_rows = fetch_jobmon_runtime(
-            cursor, list(_SD_TCODE_TO_METRIC.keys()), month=month
-        )
-    else:
-        sd_runtime_rows = runtime_rows
-    logging.info("Fetched %d SD job runtime rows", len(sd_runtime_rows))
 
-    sd_order_rows = fetch_sd_invoiced_order_count_per_country(cursor, month=month)
-    logging.info("Fetched %d SD invoiced order count rows", len(sd_order_rows))
-
-    sd_order_count_by_country = {}
-    for order_row in sd_order_rows:
-        country = order_row[0] or "UNKNOWN"
-        order_count = order_row[1] or 0
-        sd_order_count_by_country[country] = int(order_count)
-        logging.debug("SD invoiced order_count=%s for country=%s", order_count, country)
-
-    for runtime_row in sd_runtime_rows:
-        country = runtime_row[0] or "UNKNOWN"
-        tcode = runtime_row[1] or "UNKNOWN"
-        runtime_seconds = runtime_row[2]
-
-        metric_name = _SD_TCODE_TO_METRIC.get(tcode)
-        if not metric_name:
+def _write_flow_rows(writer, sid, month_date, load_id,
+                      runtime_rows, order_count_by_country,
+                      tcode_to_stage, flow):
+    """For each (country, tcode, runtime) row, write one BQ row per known stage."""
+    for country, tcode, runtime in runtime_rows:
+        country = country or "UNKNOWN"
+        if runtime is None or runtime <= 0:
             logging.warning(
-                "Unsupported SD TCODE %s for country=%s, skipping",
-                tcode,
-                country,
+                "Invalid %s runtime country=%s tcode=%s: %s",
+                flow, country, tcode, runtime,
             )
             continue
-
-        gauge = gauges.get(metric_name)
-        if not gauge:
-            logging.error(
-                "Gauge %s not registered for country=%s, tcode=%s",
-                metric_name,
-                country,
-                tcode,
-            )
-            continue
-
-        if runtime_seconds is None or runtime_seconds <= 0:
+        stage = tcode_to_stage.get(tcode)
+        if not stage:
             logging.warning(
-                "Invalid SD runtime for country=%s, tcode=%s: %s",
-                country,
-                tcode,
-                runtime_seconds,
+                "Unsupported %s TCODE %s for country=%s; skip",
+                flow, tcode, country,
             )
             continue
-
-        order_count = sd_order_count_by_country.get(country, 0)
-
+        order_count = order_count_by_country.get(country, 0)
         if order_count <= 0:
             logging.warning(
-                "No SD invoiced order count found for country=%s, skipping avg time calculation for tcode=%s",
-                country,
-                tcode,
+                "No %s order count for country=%s; skip tcode=%s",
+                flow, country, tcode,
             )
             continue
-
-        avg_time = runtime_seconds / order_count
-        attrs = {"country": country, "sid": sid, "flow": "sd"}
-
-        if isinstance(gauge, _DryRunGauge):
-            print(
-                f"[DRY-RUN] SD inputs country={country} sid={sid} tcode={tcode} "
-                f"runtime_seconds={runtime_seconds} order_count={order_count}"
-            )
-
-        try:
-            gauge.set(float(avg_time), attributes=attrs)
-            logging.info(
-                "Set metric %s=%.4f for country=%s, sid=%s (tcode=%s, runtime=%s, order_count=%s)",
-                metric_name,
-                avg_time,
-                country,
-                sid,
-                tcode,
-                runtime_seconds,
-                order_count,
-            )
-        except Exception:
-            logging.exception(
-                "Failed to set gauge %s for country=%s, tcode=%s",
-                metric_name,
-                country,
-                tcode,
-            )
+        avg = runtime / order_count
+        writer.add_row(
+            month=month_date, country=country, sid=sid, flow=flow,
+            stage_code=stage, avg_seconds=avg,
+            order_count=order_count, runtime_seconds=runtime,
+            load_id=load_id,
+        )
+        logging.info(
+            "Wrote %s row country=%s stage=%s avg=%.4f (runtime=%s, orders=%s)",
+            flow, country, stage, avg, runtime, order_count,
+        )
 
 
-def collect_and_set_metrics(cursor, gauges, sid, only="all", month=None):
-    """Fetch metrics and push values into gauges.
+def _collect_sd(cursor, writer, sid, month_date, load_id, runtime_rows=None):
+    """SD-only collection: invoicing, printing, payment."""
+    if runtime_rows is None:
+        runtime_rows = fetch_jobmon_runtime(
+            cursor, list(_SD_TCODE_TO_STAGE.keys()), month_date,
+        )
+    logging.info("Fetched %d SD job runtime rows", len(runtime_rows))
+    sd_orders = _index_by_country(
+        fetch_sd_invoiced_order_count_per_country(cursor, month_date)
+    )
+    logging.info("Fetched %d SD invoiced-order country rows", len(sd_orders))
+    _write_flow_rows(
+        writer, sid, month_date, load_id,
+        runtime_rows, sd_orders, _SD_TCODE_TO_STAGE, flow="sd",
+    )
 
-    ``only`` selects which section(s) to run: ``"all"`` (default) or ``"sd"``
-    (just the SD invoicing block). ``month`` (YYYYMM) overrides the
-    previous-month window for the SD queries.
-    """
+
+def collect_rows(cursor, writer, sid, month_date, load_id, only="all"):
+    """Fetch metrics from HANA and append rows to the writer."""
     if not cursor:
-        logging.error("No database cursor available. Skipping metric collection.")
+        logging.error("No database cursor available. Skipping collection.")
         return
 
     if only == "sd":
-        logging.info("Collection scoped to SD invoicing only (month=%s).", month or "prev")
-        _collect_sd_invoicing(cursor, gauges, sid, month=month)
+        logging.info("Collection scoped to SD invoicing only (month=%s).", month_date.isoformat())
+        _collect_sd(cursor, writer, sid, month_date, load_id)
         return
 
-    # Fetch XI performance metrics
-    rows = fetch_xi_performance_metrics(cursor)
-    logging.info("Fetched %d rows from database", len(rows))
-    
-    # Aggregate message counts by country
-    message_count_by_country = {}
-    
-    for row in rows:
-        ob_system = row[0] or "UNKNOWN"
-        message_count = row[1]
-        avg_time = row[2]
-        median_time = row[3]
+    # XI block: per-ob_system rows -> per-country weighted aggregates.
+    xi_raw = fetch_xi_performance_metrics(cursor, month_date)
+    logging.info("Fetched %d XI rows", len(xi_raw))
+    xi_per_country = aggregate_xi_per_country(xi_raw)
 
-        # Derive country code from OB_SYSTEM name following naming convention
-        country = derive_country_from_ob_system(ob_system)
-        attrs = {"country": country, "sid": sid}
-        logging.debug(
-            "Processing metrics for ob_system=%s, mapped_country=%s, sid=%s",
-            ob_system,
-            country,
-            sid,
+    for country, agg in xi_per_country.items():
+        if agg["xi_avg_seconds"] is not None:
+            writer.add_row(
+                month=month_date, country=country, sid=sid, flow="xi",
+                stage_code="xi_avg", avg_seconds=agg["xi_avg_seconds"],
+                order_count=agg["message_count"], runtime_seconds=None,
+                load_id=load_id,
+            )
+        if agg["xi_median_seconds"] is not None:
+            writer.add_row(
+                month=month_date, country=country, sid=sid, flow="xi",
+                stage_code="xi_median", avg_seconds=agg["xi_median_seconds"],
+                order_count=agg["message_count"], runtime_seconds=None,
+                load_id=load_id,
+            )
+
+    # BRIM rating: per-country runtime / per-country XI message count.
+    rating_rows = fetch_brim_rating_jobs_runtime(cursor, month_date)
+    logging.info("Fetched %d BRIM rating runtime rows", len(rating_rows))
+    for country, runtime in rating_rows:
+        country = country or "UNKNOWN"
+        if runtime is None or runtime <= 0:
+            logging.warning("Invalid rating runtime country=%s: %s", country, runtime)
+            continue
+        msg_count = xi_per_country.get(country, {}).get("message_count", 0)
+        if msg_count <= 0:
+            logging.warning("No XI msg count for country=%s; skip rating", country)
+            continue
+        writer.add_row(
+            month=month_date, country=country, sid=sid, flow="brim",
+            stage_code="rating", avg_seconds=runtime / msg_count,
+            order_count=msg_count, runtime_seconds=runtime,
+            load_id=load_id,
         )
 
-        # Set XI metrics per country (via mapping)
-        gauge = gauges.get("s4h.o2c.xi.message_processing_count")
-        if gauge and message_count is not None:
-            try:
-                gauge.set(float(message_count), attributes=attrs)
-                logging.info(
-                    "Set metric s4h.o2c.xi.message_processing_count=%s for country=%s, sid=%s (ob_system=%s)",
-                    message_count,
-                    country,
-                    sid,
-                    ob_system,
-                )
-            except Exception:
-                logging.exception(
-                    "Failed to set gauge s4h.o2c.xi.message_processing_count for country=%s (ob_system=%s)",
-                    country,
-                    ob_system,
-                )
-
-        gauge = gauges.get("s4h.o2c.xi.message_processing_time.avg")
-        if gauge and avg_time is not None:
-            try:
-                gauge.set(float(avg_time), attributes=attrs)
-                logging.info(
-                    "Set metric s4h.o2c.xi.message_processing_time.avg=%s for country=%s, sid=%s (ob_system=%s)",
-                    avg_time,
-                    country,
-                    sid,
-                    ob_system,
-                )
-            except Exception:
-                logging.exception(
-                    "Failed to set gauge s4h.o2c.xi.message_processing_time.avg for country=%s (ob_system=%s)",
-                    country,
-                    ob_system,
-                )
-
-        gauge = gauges.get("s4h.o2c.xi.message_processing_time.median")
-        if gauge and median_time is not None:
-            try:
-                gauge.set(float(median_time), attributes=attrs)
-                logging.info(
-                    "Set metric s4h.o2c.xi.message_processing_time.median=%s for country=%s, sid=%s (ob_system=%s)",
-                    median_time,
-                    country,
-                    sid,
-                    ob_system,
-                )
-            except Exception:
-                logging.exception(
-                    "Failed to set gauge s4h.o2c.xi.message_processing_time.median for country=%s (ob_system=%s)",
-                    country,
-                    ob_system,
-                )
-
-        # Aggregate message counts by country for BRIM calculation
-        if country != "UNKNOWN" and message_count is not None:
-            message_count_by_country[country] = message_count_by_country.get(country, 0) + int(message_count)
-            logging.debug("Aggregated message_count=%s for country=%s (from ob_system=%s)", 
-                         message_count, country, ob_system)
-
-    # Fetch BRIM rating jobs runtime per country
-    brim_runtime_rows = fetch_brim_rating_jobs_runtime(cursor)
-    logging.info("Fetched %d BRIM rating job runtime rows", len(brim_runtime_rows))
-    
-    # Calculate and push avg rating time per message per country
-    gauge = gauges.get("s4h.o2c.brim.avg_rating_time_per_message")
-    if gauge:
-        for runtime_row in brim_runtime_rows:
-            country = runtime_row[0] or "UNKNOWN"
-            runtime_seconds = runtime_row[1]
-            
-            if runtime_seconds is None or runtime_seconds <= 0:
-                logging.warning("Invalid BRIM runtime for country=%s: %s", country, runtime_seconds)
-                continue
-                
-            message_count = message_count_by_country.get(country, 0)
-            
-            if message_count <= 0:
-                logging.warning(
-                    "No message count found for country=%s, skipping avg rating time calculation",
-                    country
-                )
-                continue
-            
-            avg_rating_time = runtime_seconds / message_count
-            attrs = {"country": country, "sid": sid}
-            
-            try:
-                gauge.set(float(avg_rating_time), attributes=attrs)
-                logging.info(
-                    "Set metric s4h.o2c.brim.avg_rating_time_per_message=%.4f for country=%s, sid=%s "
-                    "(runtime=%s, message_count=%s)",
-                    avg_rating_time,
-                    country,
-                    sid,
-                    runtime_seconds,
-                    message_count,
-                )
-            except Exception:
-                logging.exception(
-                    "Failed to set gauge s4h.o2c.brim.avg_rating_time_per_message for country=%s",
-                    country,
-                )
-
-    # Both the job runtime (from zbc_jobmon) and the billed item counts (from the
-    # month-specific /1FE/0GC004IT<N> and /1FE/0RB004IT<N> tables) refer to the
-    # same previous month (or ``month`` override), so dividing runtime by order
-    # count gives a meaningful avg-time-per-order for that period.
-    # Fetch BRIM+SD jobmon runtime in a single query (FPY1 is shared).
+    # BRIM invoicing + SD: single jobmon query, split by tcode.
     all_tcodes = sorted(
-        set(_BRIM_INVOICING_TCODE_TO_METRIC) | set(_SD_TCODE_TO_METRIC)
+        set(_BRIM_INVOICING_TCODE_TO_STAGE) | set(_SD_TCODE_TO_STAGE)
     )
-    jobmon_rows = fetch_jobmon_runtime(cursor, all_tcodes, month=month)
-    logging.info("Fetched %d jobmon runtime rows for tcodes=%s", len(jobmon_rows), all_tcodes)
+    jobmon_rows = fetch_jobmon_runtime(cursor, all_tcodes, month_date)
+    logging.info("Fetched %d jobmon rows for tcodes=%s", len(jobmon_rows), all_tcodes)
 
-    brim_invoicing_runtime_rows = [
-        r for r in jobmon_rows if r[1] in _BRIM_INVOICING_TCODE_TO_METRIC
-    ]
-    sd_runtime_rows = [r for r in jobmon_rows if r[1] in _SD_TCODE_TO_METRIC]
+    brim_inv_rows = [r for r in jobmon_rows if r[1] in _BRIM_INVOICING_TCODE_TO_STAGE]
+    sd_rows       = [r for r in jobmon_rows if r[1] in _SD_TCODE_TO_STAGE]
 
-    invoiced_order_rows = fetch_invoiced_order_count_per_country(cursor)
-    logging.info("Fetched %d invoiced order count rows", len(invoiced_order_rows))
-
-    # Build a dictionary of invoiced order counts by country
-    invoiced_order_count_by_country = {}
-    for order_row in invoiced_order_rows:
-        country = order_row[0] or "UNKNOWN"
-        order_count = order_row[1] or 0
-        invoiced_order_count_by_country[country] = int(order_count)
-        logging.debug("Invoiced order_count=%s for country=%s", order_count, country)
-
-    tcode_to_metric = _BRIM_INVOICING_TCODE_TO_METRIC
-    logging.info("BRIM TCODE to metric mapping: %s", tcode_to_metric)
-
-    for runtime_row in brim_invoicing_runtime_rows:
-        country = runtime_row[0] or "UNKNOWN"
-        tcode = runtime_row[1] or "UNKNOWN"
-        runtime_seconds = runtime_row[2]
-
-        if runtime_seconds is None or runtime_seconds <= 0:
-            logging.warning(
-                "Invalid BRIM runtime for country=%s, tcode=%s: %s",
-                country,
-                tcode,
-                runtime_seconds,
-            )
-            continue
-
-        order_count = invoiced_order_count_by_country.get(country, 0)
-
-        if order_count <= 0:
-            logging.warning(
-                "No invoiced order count found for country=%s, skipping avg time calculation for tcode=%s",
-                country,
-                tcode,
-            )
-            continue
-
-        metric_name = tcode_to_metric.get(tcode)
-        if not metric_name:
-            logging.warning(
-                "Unsupported TCODE %s for country=%s, skipping metric calculation",
-                tcode,
-                country,
-            )
-            continue
-
-        gauge = gauges.get(metric_name)
-        if not gauge:
-            logging.error(
-                "Gauge %s not found for country=%s, tcode=%s",
-                metric_name,
-                country,
-                tcode,
-            )
-            continue
-
-        avg_time = runtime_seconds / order_count
-        attrs = {"country": country, "sid": sid, "flow": "brim"}
-
-        try:
-            gauge.set(float(avg_time), attributes=attrs)
-            logging.info(
-                "Set metric %s=%.4f for country=%s, sid=%s (tcode=%s, runtime=%s, order_count=%s)",
-                metric_name,
-                avg_time,
-                country,
-                sid,
-                tcode,
-                runtime_seconds,
-                order_count,
-            )
-        except Exception:
-            logging.exception(
-                "Failed to set gauge %s for country=%s, tcode=%s",
-                metric_name,
-                country,
-                tcode,
-            )
-
-    _collect_sd_invoicing(cursor, gauges, sid, month=month, runtime_rows=sd_runtime_rows)
-
-    logging.info(
-        "Metric collection complete. Processed %d ob_systems, up to 3 metrics per system, "
-        "avg rating time per message for %d countries, avg BRIM invoicing time per order for %d countries.",
-        len(rows),
-        len(brim_runtime_rows),
-        len(brim_invoicing_runtime_rows),
+    brim_orders = _index_by_country(
+        fetch_invoiced_order_count_per_country(cursor, month_date)
     )
+    logging.info("Fetched %d BRIM invoiced-order country rows", len(brim_orders))
+    _write_flow_rows(
+        writer, sid, month_date, load_id,
+        brim_inv_rows, brim_orders, _BRIM_INVOICING_TCODE_TO_STAGE, flow="brim",
+    )
+
+    _collect_sd(cursor, writer, sid, month_date, load_id, runtime_rows=sd_rows)
+
+    logging.info("collect_rows complete.")
 
 
 def main(config, dry_run=False, only="all", month=None):
