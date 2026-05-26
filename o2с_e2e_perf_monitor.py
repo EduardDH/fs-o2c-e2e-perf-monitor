@@ -189,144 +189,6 @@ class _DryRunWriter:
         print(f"[DRY-RUN] flush() called: {self._count} rows would be inserted")
 
 
-# --- BigQuery schema bootstrap ---
-
-_DDL_FACT_TABLE = """
-CREATE TABLE IF NOT EXISTS `{project}.{dataset}.o2c_metric_snapshots` (
-  month DATE NOT NULL,
-  country STRING NOT NULL,
-  sid STRING NOT NULL,
-  flow STRING NOT NULL,
-  stage_code STRING NOT NULL,
-  avg_seconds FLOAT64,
-  order_count INT64,
-  runtime_seconds FLOAT64,
-  load_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP(),
-  load_id STRING
-)
-PARTITION BY month
-CLUSTER BY country, flow, stage_code
-"""
-
-_DDL_DIM_TABLE = """
-CREATE TABLE IF NOT EXISTS `{project}.{dataset}.o2c_metric_names` (
-  stage_code STRING NOT NULL,
-  display_name STRING NOT NULL,
-  sort_order INT64 NOT NULL,
-  category STRING NOT NULL
-)
-"""
-
-_DDL_DIM_SEED = """
-MERGE `{project}.{dataset}.o2c_metric_names` T
-USING (
-  SELECT 'xi_avg' AS stage_code, 'XI (avg)' AS display_name, 10 AS sort_order, 'integration' AS category
-  UNION ALL SELECT 'xi_median', 'XI (median)', 11, 'integration'
-  UNION ALL SELECT 'rating',    'Rating',      20, 'brim'
-  UNION ALL SELECT 'billing',   'Billing',     30, 'brim'
-  UNION ALL SELECT 'invoicing', 'Invoicing',   40, 'shared'
-  UNION ALL SELECT 'printing',  'Printing',    50, 'shared'
-  UNION ALL SELECT 'payment',   'Payment',     60, 'shared'
-) S
-ON T.stage_code = S.stage_code
-WHEN MATCHED THEN UPDATE SET
-  display_name = S.display_name,
-  sort_order   = S.sort_order,
-  category     = S.category
-WHEN NOT MATCHED THEN INSERT (stage_code, display_name, sort_order, category)
-  VALUES (S.stage_code, S.display_name, S.sort_order, S.category)
-"""
-
-_DDL_VIEW_MONTHLY = """
-CREATE OR REPLACE VIEW `{project}.{dataset}.v_o2c_monthly_table` AS
-WITH latest AS (
-  SELECT * EXCEPT(rn) FROM (
-    SELECT *, ROW_NUMBER() OVER (
-      PARTITION BY month, country, sid, flow, stage_code
-      ORDER BY load_ts DESC
-    ) AS rn
-    FROM `{project}.{dataset}.o2c_metric_snapshots`
-  ) WHERE rn = 1
-),
-xi AS (
-  SELECT month, country, sid,
-    MAX(IF(stage_code='xi_avg',    avg_seconds, NULL)) AS xi_avg_seconds,
-    MAX(IF(stage_code='xi_median', avg_seconds, NULL)) AS xi_median_seconds,
-    MAX(IF(stage_code='xi_avg',    order_count, NULL)) AS xi_message_count
-  FROM latest WHERE flow = 'xi'
-  GROUP BY month, country, sid
-),
-flow_rows AS (
-  SELECT month, country, sid, flow,
-    ANY_VALUE(order_count)                                          AS no_of_orders,
-    MAX(IF(stage_code='rating',    avg_seconds, NULL))              AS rating_seconds,
-    MAX(IF(stage_code='billing',   avg_seconds, NULL))              AS billing_seconds,
-    MAX(IF(stage_code='invoicing', avg_seconds, NULL))              AS invoicing_seconds,
-    MAX(IF(stage_code='printing',  avg_seconds, NULL))              AS printing_seconds,
-    MAX(IF(stage_code='payment',   avg_seconds, NULL))              AS payment_seconds
-  FROM latest WHERE flow IN ('brim','sd')
-  GROUP BY month, country, sid, flow
-)
-SELECT
-  f.month, f.country, f.sid, f.flow,
-  f.no_of_orders,
-  xi.xi_message_count,
-  xi.xi_avg_seconds,
-  f.rating_seconds, f.billing_seconds, f.invoicing_seconds,
-  f.printing_seconds, f.payment_seconds,
-  ( COALESCE(xi.xi_avg_seconds,    0)
-  + COALESCE(f.rating_seconds,     0)
-  + COALESCE(f.billing_seconds,    0)
-  + COALESCE(f.invoicing_seconds,  0)
-  + COALESCE(f.printing_seconds,   0)
-  + COALESCE(f.payment_seconds,    0)
-  )                                                                  AS total_seconds
-FROM flow_rows f
-LEFT JOIN xi USING (month, country, sid)
-"""
-
-_DDL_VIEW_HISTORICAL = """
-CREATE OR REPLACE VIEW `{project}.{dataset}.v_o2c_historical` AS
-WITH latest AS (
-  SELECT * EXCEPT(rn) FROM (
-    SELECT *, ROW_NUMBER() OVER (
-      PARTITION BY month, country, sid, flow, stage_code
-      ORDER BY load_ts DESC
-    ) AS rn
-    FROM `{project}.{dataset}.o2c_metric_snapshots`
-  ) WHERE rn = 1
-)
-SELECT
-  l.month, l.country, l.sid, l.flow,
-  l.stage_code,
-  m.display_name AS stage,
-  m.sort_order,
-  m.category,
-  l.avg_seconds, l.order_count, l.runtime_seconds
-FROM latest l
-LEFT JOIN `{project}.{dataset}.o2c_metric_names` m USING (stage_code)
-"""
-
-
-def ensure_schema(client, project_id, dataset_id, location="EU"):
-    """Create dataset, tables, views, and seed the dim table. Idempotent."""
-    dataset_ref = bigquery.Dataset(f"{project_id}.{dataset_id}")
-    dataset_ref.location = location
-    client.create_dataset(dataset_ref, exists_ok=True)
-    logging.info("Ensured dataset %s.%s exists in %s.", project_id, dataset_id, location)
-
-    for label, ddl in [
-        ("fact table",   _DDL_FACT_TABLE),
-        ("dim table",    _DDL_DIM_TABLE),
-        ("dim seed",     _DDL_DIM_SEED),
-        ("view monthly", _DDL_VIEW_MONTHLY),
-        ("view history", _DDL_VIEW_HISTORICAL),
-    ]:
-        sql = ddl.format(project=project_id, dataset=dataset_id)
-        client.query(sql).result()
-        logging.info("Applied DDL: %s", label)
-
-
 def fetch_xi_performance_metrics(cursor, month_date):
     """
     Avg and Median processing time (in seconds) for OB_SYSTEMs matching
@@ -495,20 +357,20 @@ def fetch_invoiced_order_count_per_country(cursor, month_date):
 # --- Core Monitoring Logic (functional style) ---
 
 def setup_bigquery(config, dry_run=False):
-    """Create a writer (real or dry-run) and ensure BQ schema exists.
+    """Create a writer (real or dry-run).
 
-    In dry-run, no GCP credentials are read and no GCP calls are made.
+    Schema (dataset, tables, views) is managed outside this script. In dry-run
+    mode no GCP credentials are read and no GCP calls are made.
     """
     if dry_run:
         logging.info("Dry-run mode: BigQuery writer is a stdout printer.")
-        print("[DRY-RUN] BigQuery client NOT initialized. ensure_schema skipped.")
+        print("[DRY-RUN] BigQuery client NOT initialized.")
         return _DryRunWriter()
 
     bq_cfg = config["bigquery"]
     cred_path = pathlib.Path(__file__).parent.resolve() / bq_cfg["credentials_file"]
     creds = service_account.Credentials.from_service_account_file(str(cred_path))
     client = bigquery.Client(project=bq_cfg["project_id"], credentials=creds)
-    ensure_schema(client, bq_cfg["project_id"], bq_cfg["dataset_id"])
     return BQWriter(client, bq_cfg["project_id"], bq_cfg["dataset_id"])
 
 
