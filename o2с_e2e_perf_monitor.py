@@ -736,7 +736,7 @@ if __name__ == "__main__":
         config = load_config()
         setup_logging(
             config["LogFile"]["path"]
-            + f"/o2c_e2e_{config['SAP_app']['SID']}.log"
+            + f"/o2c_e2e_{config['HANA_DB_cred']['SID']}.log"
         )
         main(config, dry_run=args.dry_run, only=args.only, month_arg=args.month)
     except Exception:
