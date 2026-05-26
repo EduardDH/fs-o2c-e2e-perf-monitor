@@ -681,16 +681,16 @@ def collect_rows(cursor, writer, sid, month_date, load_id, only="all"):
     logging.info("collect_rows complete.")
 
 
-def main(config, dry_run=False, only="all", month=None):
-    """Run once: fetch metrics, push to OTLP (or print in dry-run), exit."""
-    provider, gauges = setup_otel(config, dry_run=dry_run)
+def main(config, dry_run=False, only="all", month_arg=None):
+    """Run once: fetch from HANA, write to BigQuery (or stdout in dry-run)."""
+    writer = setup_bigquery(config, dry_run=dry_run)
     sid = config["HANA_DB_cred"]["SID"]
+    month_date = resolve_month(month_arg)
+    load_id = uuid.uuid4().hex
 
     logging.info(
-        "S4HANA OTEL one-shot job started (dry_run=%s, only=%s, month=%s).",
-        dry_run,
-        only,
-        month or "prev",
+        "O2C BigQuery loader started (dry_run=%s, only=%s, month=%s, load_id=%s).",
+        dry_run, only, month_date.isoformat(), load_id,
     )
 
     conn, cursor = connect_db(config)
@@ -698,57 +698,47 @@ def main(config, dry_run=False, only="all", month=None):
         raise RuntimeError("Failed to establish HANA DB connection")
 
     try:
-        collect_and_set_metrics(cursor, gauges, sid, only=only, month=month)
-
-        # Ensure metrics are exported before exiting (cron job).
-        logging.info("Flushing OpenTelemetry metrics...")
-        provider.force_flush(timeout_millis=20000)
-        logging.info("Flush complete.")
+        collect_rows(cursor, writer, sid, month_date, load_id, only=only)
+        writer.flush()
+        logging.info("Done. load_id=%s", load_id)
     finally:
         try:
             conn.close()
         except Exception:
             logging.exception("Failed to close HANA DB connection cleanly.")
 
-    return provider
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="O2C end-to-end performance OTel monitor."
+        description="O2C end-to-end performance BigQuery monitor."
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print collected metrics to the console instead of pushing to OTLP.",
+        help="Print collected rows instead of inserting into BigQuery (no GCP calls).",
     )
     parser.add_argument(
         "--only",
         choices=["all", "sd"],
         default="all",
-        help="Limit metric collection to a specific section ('sd' = SD invoicing only).",
+        help="Limit collection to a specific section ('sd' = SD invoicing only).",
     )
     parser.add_argument(
         "--month",
         default=None,
-        help="Override target month (YYYYMM) for SD queries. Defaults to previous month.",
+        help="Override target month (YYYYMM). Defaults to previous calendar month.",
     )
     args = parser.parse_args()
     if args.month and not (len(args.month) == 6 and args.month.isdigit()):
         parser.error("--month must be a 6-digit YYYYMM string (e.g. 202602)")
 
-    provider = None
     try:
         config = load_config()
         setup_logging(
             config["LogFile"]["path"]
             + f"/o2c_e2e_{config['SAP_app']['SID']}.log"
         )
-
-        provider = main(config, dry_run=args.dry_run, only=args.only, month=args.month)
+        main(config, dry_run=args.dry_run, only=args.only, month_arg=args.month)
     except Exception:
-        logging.exception("Failed to start the S4/HANA monitor.")
-    finally:
-        if provider:
-            logging.info("Shutting down OpenTelemetry MeterProvider...")
-            provider.shutdown()
+        logging.exception("Failed to run the O2C BigQuery loader.")
+        raise
