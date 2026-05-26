@@ -240,11 +240,17 @@ def fetch_xi_performance_metrics(cursor, day_date):
         return []
 
 
-def fetch_brim_rating_jobs_runtime(cursor, month_date):
-    """BRIM Rating jobs runtime per country across the target month."""
-    next_month = _first_of_next_month(month_date)
-    start_str = month_date.strftime('%Y%m%d')
-    end_str = next_month.strftime('%Y%m%d')
+def fetch_brim_rating_jobs_runtime(cursor, day_date):
+    """BRIM Rating jobs runtime per country for jobs that started on ``day_date``.
+
+    The '8105%' rating jobs are pruned from tbtco quickly (only the current
+    month's worth of rows exists), so a full-month query returns empty for
+    any prior month. We sample a single day instead and pair it with that
+    same day's XI message count as the per-message denominator.
+    """
+    next_day = day_date + timedelta(days=1)
+    start_str = day_date.strftime('%Y%m%d')
+    end_str = next_day.strftime('%Y%m%d')
 
     sql = f"""
         SELECT
@@ -534,8 +540,12 @@ def collect_rows(cursor, writer, sid, month_date, load_id, only="all"):
             )
 
     # BRIM rating: per-country runtime / per-country XI message count.
-    rating_rows = fetch_brim_rating_jobs_runtime(cursor, month_date)
-    logging.info("Fetched %d BRIM rating runtime rows", len(rating_rows))
+    # Sampled on the same day as XI so the numerator and denominator align.
+    rating_rows = fetch_brim_rating_jobs_runtime(cursor, xi_day)
+    logging.info(
+        "Fetched %d BRIM rating runtime rows for day=%s",
+        len(rating_rows), xi_day.isoformat(),
+    )
     for country, runtime in rating_rows:
         country = country or "UNKNOWN"
         if runtime is None or runtime <= 0:
