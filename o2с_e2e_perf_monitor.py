@@ -14,11 +14,6 @@ import pathlib
 import uuid
 from google.cloud import bigquery
 from google.oauth2 import service_account
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-from opentelemetry.metrics import set_meter_provider, get_meter
 
 # --- Config and Logging ---
 
@@ -499,106 +494,22 @@ def fetch_invoiced_order_count_per_country(cursor, month_date):
 
 # --- Core Monitoring Logic (functional style) ---
 
-class _DryRunGauge:
-    """Stand-in for an OTel gauge that prints values instead of exporting them."""
+def setup_bigquery(config, dry_run=False):
+    """Create a writer (real or dry-run) and ensure BQ schema exists.
 
-    def __init__(self, name):
-        self._name = name
-
-    def set(self, value, attributes=None):
-        print(f"[DRY-RUN] {self._name} = {value} attrs={attributes or {}}")
-
-
-class _DryRunProvider:
-    """Stand-in for MeterProvider used in dry-run mode."""
-
-    def force_flush(self, timeout_millis=None):
-        print("[DRY-RUN] force_flush() called (no-op)")
-        return True
-
-    def shutdown(self):
-        print("[DRY-RUN] shutdown() called (no-op)")
-
-
-def setup_otel(config, dry_run=False):
-    """Configure OTEL MeterProvider and create gauges.
-
-    In dry-run mode, no OTLP exporter is created and gauges print values
-    to stdout instead of pushing them to OTLP.
+    In dry-run, no GCP credentials are read and no GCP calls are made.
     """
-    gauge_names = [
-        "s4h.o2c.xi.message_processing_count",
-        "s4h.o2c.xi.message_processing_time.avg",
-        "s4h.o2c.xi.message_processing_time.median",
-        "s4h.o2c.brim.avg_rating_time_per_message",
-        "s4h.o2c.brim.avg_billing_time_per_order",
-        "s4h.o2c.avg_invoicing_time_per_order",
-        "s4h.o2c.avg_printing_time_per_order",
-        "s4h.o2c.avg_payment_time_per_order",
-    ]
-
     if dry_run:
-        logging.info("Dry-run mode: skipping OTLP exporter setup.")
-        print("[DRY-RUN] OTLP exporter NOT configured. Metrics will be printed only.")
-        gauges = {name: _DryRunGauge(name) for name in gauge_names}
-        return _DryRunProvider(), gauges
+        logging.info("Dry-run mode: BigQuery writer is a stdout printer.")
+        print("[DRY-RUN] BigQuery client NOT initialized. ensure_schema skipped.")
+        return _DryRunWriter()
 
-    resource_attributes = config.get("DH_tags", {})
-    logging.debug(resource_attributes)
-    resource = Resource.create(resource_attributes)
-
-    exporter = OTLPMetricExporter(
-        endpoint=config["otel_exporter"]["endpoint"],
-        headers={"Authorization": config["otel_exporter"]["auth"]},
-        timeout=10,
-    )
-    reader = PeriodicExportingMetricReader(
-        exporter, export_interval_millis=30000
-    )
-
-    provider = MeterProvider(metric_readers=[reader], resource=resource)
-    set_meter_provider(provider)
-    logging.info("OpenTelemetry MeterProvider configured.")
-
-    meter = get_meter("s4hana_monitoring", "0.0.1")
-
-    gauges = {
-        "s4h.o2c.xi.message_processing_count": meter.create_gauge(
-            name="s4h.o2c.xi.message_processing_count",
-            description="Total number of XI messages in the selected period.",
-        ),
-        "s4h.o2c.xi.message_processing_time.avg": meter.create_gauge(
-            name="s4h.o2c.xi.message_processing_time.avg",
-            description="Average XI message processing time in seconds.",
-        ),
-        "s4h.o2c.xi.message_processing_time.median": meter.create_gauge(
-            name="s4h.o2c.xi.message_processing_time.median",
-            description="Median XI message processing time in seconds.",
-        ),
-        "s4h.o2c.brim.avg_rating_time_per_message": meter.create_gauge(
-            name="s4h.o2c.brim.avg_rating_time_per_message",
-            description="Average Rating time per message in seconds (Rating runtime / message count).",
-        ),
-        "s4h.o2c.brim.avg_billing_time_per_order": meter.create_gauge(
-            name="s4h.o2c.brim.avg_billing_time_per_order",
-            description="Average BRIM Billing time per order in seconds (FKKBIX_MA runtime / invoiced order count).",
-        ),
-        "s4h.o2c.avg_invoicing_time_per_order": meter.create_gauge(
-            name="s4h.o2c.avg_invoicing_time_per_order",
-            description="Average Invoicing time per order in seconds. flow=brim (FKKINV_MA / BRIM order count) or flow=sd (ZSD_VF06 / unique VBAK BSTNK).",
-        ),
-        "s4h.o2c.avg_printing_time_per_order": meter.create_gauge(
-            name="s4h.o2c.avg_printing_time_per_order",
-            description="Average Printing time per order in seconds. flow=brim (FPCOPARA / BRIM order count) or flow=sd (ZSD_VF31F / unique VBAK BSTNK).",
-        ),
-        "s4h.o2c.avg_payment_time_per_order": meter.create_gauge(
-            name="s4h.o2c.avg_payment_time_per_order",
-            description="Average Payment time per order in seconds (FPY1 runtime). flow=brim uses BRIM order count; flow=sd uses unique VBAK BSTNK.",
-        ),
-    }
-
-    logging.info("OpenTelemetry gauges registered for XI performance metrics.")
-    return provider, gauges
+    bq_cfg = config["bigquery"]
+    cred_path = pathlib.Path(__file__).parent.resolve() / bq_cfg["credentials_file"]
+    creds = service_account.Credentials.from_service_account_file(str(cred_path))
+    client = bigquery.Client(project=bq_cfg["project_id"], credentials=creds)
+    ensure_schema(client, bq_cfg["project_id"], bq_cfg["dataset_id"])
+    return BQWriter(client, bq_cfg["project_id"], bq_cfg["dataset_id"])
 
 
 def connect_db(config):
