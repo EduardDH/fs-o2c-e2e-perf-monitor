@@ -19,7 +19,7 @@ _spec.loader.exec_module(o2c)
 
 def test_loads():
     """Smoke test: importing the script does not raise."""
-    assert hasattr(o2c, "derive_country_from_ob_system")
+    assert hasattr(o2c, "derive_countries_from_ob_system")
 
 
 def test_resolve_month_explicit():
@@ -99,6 +99,38 @@ def test_aggregate_xi_per_country_handles_null_times():
     # avg uses only the row that had a non-null avg; weighted by its own count
     assert agg["AR"]["xi_avg_seconds"] == pytest.approx((10*2.0) / 10)
     assert agg["AR"]["xi_median_seconds"] == pytest.approx((10*1.0) / 10)
+
+
+def test_derive_countries_single_country():
+    assert o2c.derive_countries_from_ob_system("BE_SO_AR_PRD") == ["AR"]
+    assert o2c.derive_countries_from_ob_system("GLOVO_ES_ORDERS_PRD") == ["ES"]
+
+
+def test_derive_countries_unknown():
+    assert o2c.derive_countries_from_ob_system("") == ["UNKNOWN"]
+    assert o2c.derive_countries_from_ob_system("WEIRD_NAME") == ["UNKNOWN"]
+
+
+def test_derive_countries_latam_fans_out():
+    countries = o2c.derive_countries_from_ob_system("PEYA_SO_LATAM_PRD")
+    assert "AR" in countries
+    assert "VZ" in countries
+    assert len(countries) == 15
+
+
+def test_derive_countries_clm_fans_out():
+    assert set(o2c.derive_countries_from_ob_system("BE_SO_CLM_PRD")) == {"KH", "MM", "LA"}
+
+
+def test_aggregate_xi_per_country_fans_out_latam():
+    """A single LATAM ob_system should populate xi metrics for each member."""
+    rows = [("PEYA_SO_LATAM_PRD", 1000, 1.5, 1.2)]
+    agg = o2c.aggregate_xi_per_country(rows)
+    # Each LATAM country gets the same xi_avg/xi_median and the full count.
+    for code in ["AR", "CL", "PE", "UY"]:
+        assert agg[code]["xi_avg_seconds"] == pytest.approx(1.5)
+        assert agg[code]["xi_median_seconds"] == pytest.approx(1.2)
+        assert agg[code]["message_count"] == 1000
 
 
 def test_dry_run_writer_add_row_and_flush(capsys):

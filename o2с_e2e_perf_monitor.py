@@ -69,29 +69,41 @@ def _first_of_next_month(month_date):
 # These functions fetch raw data from the HANA database.
 # Error handling is added to return an empty list to prevent crashes.
 
-def derive_country_from_ob_system(ob_system: str) -> str:
+# Regional integrations whose ob_system token is not a single ISO-2 country.
+# Each entry fans out to the listed countries so the per-country views in
+# Looker can show the regional XI metric (avg/median) against each member.
+_REGION_FAN_OUT = {
+    "LATAM": ["AR", "BO", "CL", "CR", "DO", "EC", "GT", "HN", "NI",
+              "PA", "PE", "PY", "SV", "UY", "VZ"],
+    "CLM":   ["KH", "MM", "LA"],
+}
+
+
+def derive_countries_from_ob_system(ob_system: str) -> list:
     """
-    Derive country code from OB_SYSTEM name using naming convention:
-    - If it contains '_SO_', take letters after '_SO_' and before the next '_'.
-    - Else if it starts with 'GLOVO_', take letters after 'GLOVO_' and before the next '_'.
-    - Otherwise return 'UNKNOWN'.
+    Derive a list of country codes from an OB_SYSTEM name.
+
+    Most ob_systems map to a single country via the naming convention:
+    - '*_SO_<COUNTRY>_*'      -> [<COUNTRY>]
+    - 'GLOVO_<COUNTRY>_*'     -> [<COUNTRY>]
+    - anything else           -> ['UNKNOWN']
+
+    Regional integrations (PEYA_SO_LATAM_PRD, BE_SO_CLM_PRD, ...) parse to
+    a region token that fans out to every member country via _REGION_FAN_OUT;
+    the same XI metrics get attributed to each member.
     """
     if not ob_system:
-        return "UNKNOWN"
+        return ["UNKNOWN"]
 
-    # Pattern 1: *_SO_<COUNTRY>_*
+    token = "UNKNOWN"
     if "_SO_" in ob_system:
         after = ob_system.split("_SO_", 1)[1]
-        country = after.split("_", 1)[0] or "UNKNOWN"
-        return country
-
-    # Pattern 2: GLOVO_<COUNTRY>_*
-    if ob_system.startswith("GLOVO_"):
+        token = after.split("_", 1)[0] or "UNKNOWN"
+    elif ob_system.startswith("GLOVO_"):
         after = ob_system.split("GLOVO_", 1)[1]
-        country = after.split("_", 1)[0] or "UNKNOWN"
-        return country
+        token = after.split("_", 1)[0] or "UNKNOWN"
 
-    return "UNKNOWN"
+    return _REGION_FAN_OUT.get(token, [token])
 
 
 def aggregate_xi_per_country(rows):
@@ -107,22 +119,22 @@ def aggregate_xi_per_country(rows):
     for ob_system, message_count, avg_time, median_time in rows:
         if message_count is None or message_count <= 0:
             continue
-        country = derive_country_from_ob_system(ob_system)
-        bucket = accum.setdefault(country, {
-            "message_count": 0,
-            "_avg_num": 0.0,
-            "_avg_den": 0,
-            "_median_num": 0.0,
-            "_median_den": 0,
-        })
         n = int(message_count)
-        bucket["message_count"] += n
-        if avg_time is not None:
-            bucket["_avg_num"] += float(avg_time) * n
-            bucket["_avg_den"] += n
-        if median_time is not None:
-            bucket["_median_num"] += float(median_time) * n
-            bucket["_median_den"] += n
+        for country in derive_countries_from_ob_system(ob_system):
+            bucket = accum.setdefault(country, {
+                "message_count": 0,
+                "_avg_num": 0.0,
+                "_avg_den": 0,
+                "_median_num": 0.0,
+                "_median_den": 0,
+            })
+            bucket["message_count"] += n
+            if avg_time is not None:
+                bucket["_avg_num"] += float(avg_time) * n
+                bucket["_avg_den"] += n
+            if median_time is not None:
+                bucket["_median_num"] += float(median_time) * n
+                bucket["_median_den"] += n
 
     out = {}
     for country, b in accum.items():
