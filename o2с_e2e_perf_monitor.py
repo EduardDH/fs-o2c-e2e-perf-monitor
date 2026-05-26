@@ -189,14 +189,19 @@ class _DryRunWriter:
         print(f"[DRY-RUN] flush() called: {self._count} rows would be inserted")
 
 
-def fetch_xi_performance_metrics(cursor, month_date):
+def fetch_xi_performance_metrics(cursor, day_date):
     """
     Avg and Median processing time (in seconds) for OB_SYSTEMs matching
-    '*_ORDERS_*' or '*_SO_*', over messages with EXETIMEST in the target month.
+    '*_ORDERS_*' or '*_SO_*', over messages with EXETIMEST on ``day_date``.
+
+    XI message tables (SXMSPMAST / SXMSPEMAS) have a short retention window in
+    SAP (typically days, not weeks). Querying a full month returns empty for
+    most periods, so we sample a single day's traffic and treat it as the
+    representative figure for the reporting month.
     """
-    next_month = _first_of_next_month(month_date)
-    start_str = month_date.strftime('%Y%m%d') + '000000'
-    end_str = next_month.strftime('%Y%m%d') + '000000'
+    next_day = day_date + timedelta(days=1)
+    start_str = day_date.strftime('%Y%m%d') + '000000'
+    end_str = next_day.strftime('%Y%m%d') + '000000'
 
     sql = f"""
         SELECT
@@ -293,35 +298,50 @@ def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
     Count of unique customer purchase orders (VBAK.BSTNK) invoiced in the
     target month, grouped by country.
 
-    Computes DISTINCT (BUKRS, BSTNK) in a derived table BEFORE joining T001 so
-    that the translation table for the DISTINCT only carries the join key, not
-    the full per-row result. Uses a sargable ERDAT range so HANA can prune
-    VBRP partitions, instead of LEFT(ERDAT, 6) which forces a full scan.
+    Runs one query per company code (BUKRS) and aggregates to country in
+    Python. The single-query form (4-way join with COUNT DISTINCT BSTNK over
+    a whole month of VBRP) overflows the HANA statement memory limit on
+    busy months; per-BUKRS queries keep each query's memory footprint
+    bounded.
     """
     next_month = _first_of_next_month(month_date)
     start_str = month_date.strftime('%Y%m%d')
     end_str = next_month.strftime('%Y%m%d')
-    sql = f"""
-        SELECT t.LAND1, COUNT(*) AS order_count
-        FROM (
-            SELECT DISTINCT k.BUKRS, a.BSTNK
-            FROM VBRP v
-            JOIN VBRK k ON v.VBELN = k.VBELN
-            JOIN VBAK a ON v.AUBEL = a.VBELN AND a.BSTNK <> ''
-            WHERE v.ERDAT >= '{start_str}'
+
+    try:
+        cursor.execute(
+            "SELECT BUKRS, LAND1 FROM T001 WHERE LAND1 IS NOT NULL AND LAND1 <> ''"
+        )
+        bukrs_rows = cursor.fetchall()
+    except (Error, ProgrammingError) as e:
+        logging.exception('Error fetching T001 BUKRS list: %s', e)
+        return []
+
+    per_country = {}
+    for bukrs, land1 in bukrs_rows:
+        sql = f"""
+            SELECT COUNT(DISTINCT a.BSTNK)
+            FROM VBRK k
+            JOIN VBRP v ON k.VBELN = v.VBELN
+            JOIN VBAK a ON v.AUBEL = a.VBELN
+            WHERE k.BUKRS = '{bukrs}'
+              AND v.ERDAT >= '{start_str}'
               AND v.ERDAT < '{end_str}'
               AND v.AUBEL <> ''
-        ) doc
-        JOIN T001 t ON doc.BUKRS = t.BUKRS
-        WHERE t.LAND1 IS NOT NULL AND t.LAND1 <> ''
-        GROUP BY t.LAND1
-    """
-    try:
-        cursor.execute(sql)
-        return cursor.fetchall()
-    except (Error, ProgrammingError) as e:
-        logging.exception('Error fetching SD invoiced order count per country: %s', e)
-        return []
+              AND a.BSTNK <> ''
+        """
+        try:
+            cursor.execute(sql)
+            row = cursor.fetchone()
+        except (Error, ProgrammingError):
+            logging.exception('Error fetching SD count for BUKRS=%s', bukrs)
+            continue
+        count = int(row[0]) if row and row[0] else 0
+        if count > 0:
+            per_country[land1] = per_country.get(land1, 0) + count
+            logging.debug("SD count BUKRS=%s LAND1=%s count=%d", bukrs, land1, count)
+
+    return sorted(per_country.items())
 
 
 def fetch_invoiced_order_count_per_country(cursor, month_date):
@@ -490,8 +510,11 @@ def collect_rows(cursor, writer, sid, month_date, load_id, only="all"):
         return
 
     # XI block: per-ob_system rows -> per-country weighted aggregates.
-    xi_raw = fetch_xi_performance_metrics(cursor, month_date)
-    logging.info("Fetched %d XI rows", len(xi_raw))
+    # SXMSPMAST retention is short, so we sample yesterday and treat the
+    # values as representative for ``month_date``.
+    xi_day = date.today() - timedelta(days=1)
+    xi_raw = fetch_xi_performance_metrics(cursor, xi_day)
+    logging.info("Fetched %d XI rows for day=%s", len(xi_raw), xi_day.isoformat())
     xi_per_country = aggregate_xi_per_country(xi_raw)
 
     for country, agg in xi_per_country.items():
