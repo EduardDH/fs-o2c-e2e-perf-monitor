@@ -292,18 +292,28 @@ def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
     """
     Count of unique customer purchase orders (VBAK.BSTNK) invoiced in the
     target month, grouped by country.
+
+    Computes DISTINCT (BUKRS, BSTNK) in a derived table BEFORE joining T001 so
+    that the translation table for the DISTINCT only carries the join key, not
+    the full per-row result. Uses a sargable ERDAT range so HANA can prune
+    VBRP partitions, instead of LEFT(ERDAT, 6) which forces a full scan.
     """
-    month_str = month_date.strftime('%Y%m')
+    next_month = _first_of_next_month(month_date)
+    start_str = month_date.strftime('%Y%m%d')
+    end_str = next_month.strftime('%Y%m%d')
     sql = f"""
-        SELECT t.LAND1, COUNT(DISTINCT a.BSTNK) AS order_count
-        FROM VBRP v
-        JOIN VBRK k ON v.VBELN = k.VBELN
-        JOIN T001 t ON k.BUKRS = t.BUKRS
-        JOIN VBAK a ON v.AUBEL = a.VBELN
-        WHERE LEFT(v.ERDAT, 6) = '{month_str}'
-          AND v.AUBEL <> ''
-          AND a.BSTNK <> ''
-          AND t.LAND1 IS NOT NULL AND t.LAND1 <> ''
+        SELECT t.LAND1, COUNT(*) AS order_count
+        FROM (
+            SELECT DISTINCT k.BUKRS, a.BSTNK
+            FROM VBRP v
+            JOIN VBRK k ON v.VBELN = k.VBELN
+            JOIN VBAK a ON v.AUBEL = a.VBELN AND a.BSTNK <> ''
+            WHERE v.ERDAT >= '{start_str}'
+              AND v.ERDAT < '{end_str}'
+              AND v.AUBEL <> ''
+        ) doc
+        JOIN T001 t ON doc.BUKRS = t.BUKRS
+        WHERE t.LAND1 IS NOT NULL AND t.LAND1 <> ''
         GROUP BY t.LAND1
     """
     try:
