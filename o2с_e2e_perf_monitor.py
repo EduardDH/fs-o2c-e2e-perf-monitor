@@ -69,13 +69,16 @@ def _first_of_next_month(month_date):
 # These functions fetch raw data from the HANA database.
 # Error handling is added to return an empty list to prevent crashes.
 
-# Regional integrations whose ob_system token is not a single ISO-2 country.
-# Each entry fans out to the listed countries so the per-country views in
-# Looker can show the regional XI metric (avg/median) against each member.
+# Maps ob_system tokens that are not a single ISO-2 country to the country
+# codes they represent. Used both for regional fan-out (LATAM, CLM map to many)
+# and 1:1 renames where SAP uses a different code than the XI ob_system
+# (TRNC -> CT for Turkish-Republic-of-Northern-Cyprus, which BRIM job names
+# extract as 'CT' from substring(jobname,13,2)).
 _REGION_FAN_OUT = {
     "LATAM": ["AR", "BO", "CL", "CR", "DO", "EC", "GT", "HN", "NI",
               "PA", "PE", "PY", "SV", "UY", "VZ"],
     "CLM":   ["KH", "MM", "LA"],
+    "TRNC":  ["CT"],
 }
 
 

@@ -122,6 +122,10 @@ def test_derive_countries_clm_fans_out():
     assert set(o2c.derive_countries_from_ob_system("BE_SO_CLM_PRD")) == {"KH", "MM", "LA"}
 
 
+def test_derive_countries_trnc_renames_to_ct():
+    assert o2c.derive_countries_from_ob_system("BE_SO_TRNC_PRD") == ["CT"]
+
+
 def test_aggregate_xi_per_country_fans_out_latam():
     """A single LATAM ob_system should populate xi metrics for each member."""
     rows = [("PEYA_SO_LATAM_PRD", 1000, 1.5, 1.2)]
