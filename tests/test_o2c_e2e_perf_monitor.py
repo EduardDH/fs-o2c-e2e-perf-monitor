@@ -207,3 +207,70 @@ def test_bq_writer_flush_no_rows_does_not_call_client():
             raise AssertionError("should not be called")
     w = o2c.BQWriter(FakeClient(), project_id="P", dataset_id="D")
     w.flush()  # no exception
+
+
+class _FailingCursor:
+    """Cursor whose every statement fails like a HANA privilege error (258)."""
+
+    def execute(self, *a, **kw):
+        raise o2c.ProgrammingError("insufficient privilege")
+
+    def fetchall(self):
+        return []
+
+    def fetchone(self):
+        return None
+
+
+class _ScriptedCursor:
+    """Returns the T001 list, then fails on every per-BUKRS SD count."""
+
+    def __init__(self):
+        self._last = None
+
+    def execute(self, sql, *a, **kw):
+        self._last = sql
+        if "VBRK" in sql:
+            raise o2c.ProgrammingError("insufficient privilege")
+
+    def fetchall(self):
+        return [("6001", "AR"), ("6002", "BR")]
+
+    def fetchone(self):
+        return (1,)
+
+
+@pytest.mark.parametrize("fn,args", [
+    (o2c.fetch_xi_performance_metrics, (date(2026, 11, 1),)),
+    (o2c.fetch_brim_rating_jobs_runtime, (date(2026, 11, 1),)),
+    (o2c.fetch_jobmon_runtime, (["FPY1"], date(2026, 11, 1))),
+    (o2c.fetch_sd_invoiced_order_count_per_country, (date(2026, 11, 1),)),
+    (o2c.fetch_invoiced_order_count_per_country, (date(2026, 11, 1),)),
+])
+def test_fetchers_raise_on_hana_error(fn, args):
+    with pytest.raises(o2c.HanaQueryError):
+        fn(_FailingCursor(), *args)
+
+
+def test_sd_count_reports_all_failed_company_codes():
+    with pytest.raises(o2c.HanaQueryError, match="2 company code"):
+        o2c.fetch_sd_invoiced_order_count_per_country(
+            _ScriptedCursor(), date(2026, 11, 1)
+        )
+
+
+def test_collect_rows_raises_without_cursor():
+    with pytest.raises(o2c.HanaQueryError):
+        o2c.collect_rows(None, o2c._DryRunWriter(), "DP1", date(2026, 11, 1), "x")
+
+
+def test_collect_rows_failure_does_not_flush():
+    class Writer(o2c._DryRunWriter):
+        flushed = False
+
+        def flush(self):
+            Writer.flushed = True
+
+    with pytest.raises(o2c.HanaQueryError):
+        o2c.collect_rows(_FailingCursor(), Writer(), "DP1", date(2026, 11, 1), "x")
+    assert not Writer.flushed

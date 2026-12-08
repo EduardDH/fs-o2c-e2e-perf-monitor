@@ -15,6 +15,10 @@ import uuid
 from google.cloud import bigquery
 from google.oauth2 import service_account
 
+class HanaQueryError(RuntimeError):
+    """A HANA query failed; the run must not load partial data."""
+
+
 # --- Config and Logging ---
 
 def load_config():
@@ -252,7 +256,7 @@ def fetch_xi_performance_metrics(cursor, day_date):
         return cursor.fetchall()
     except (Error, ProgrammingError) as e:
         logging.exception('Error fetching XI performance metrics: %s', e)
-        return []
+        raise HanaQueryError('Error fetching XI performance metrics') from e
 
 
 def fetch_brim_rating_jobs_runtime(cursor, day_date):
@@ -286,7 +290,7 @@ def fetch_brim_rating_jobs_runtime(cursor, day_date):
         return cursor.fetchall()
     except (Error, ProgrammingError) as e:
         logging.exception('Error fetching BRIM rating jobs runtime: %s', e)
-        return []
+        raise HanaQueryError('Error fetching BRIM rating jobs runtime') from e
 
 
 def fetch_jobmon_runtime(cursor, tcodes, month_date):
@@ -311,7 +315,7 @@ def fetch_jobmon_runtime(cursor, tcodes, month_date):
         return cursor.fetchall()
     except (Error, ProgrammingError) as e:
         logging.exception('Error fetching jobmon runtime: %s', e)
-        return []
+        raise HanaQueryError('Error fetching jobmon runtime') from e
 
 
 def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
@@ -336,9 +340,10 @@ def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
         bukrs_rows = cursor.fetchall()
     except (Error, ProgrammingError) as e:
         logging.exception('Error fetching T001 BUKRS list: %s', e)
-        return []
+        raise HanaQueryError('Error fetching T001 BUKRS list') from e
 
     per_country = {}
+    failed_bukrs = []
     for bukrs, land1 in bukrs_rows:
         sql = f"""
             SELECT COUNT(DISTINCT a.BSTNK)
@@ -356,12 +361,17 @@ def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
             row = cursor.fetchone()
         except (Error, ProgrammingError):
             logging.exception('Error fetching SD count for BUKRS=%s', bukrs)
+            failed_bukrs.append(bukrs)
             continue
         count = int(row[0]) if row and row[0] else 0
         if count > 0:
             per_country[land1] = per_country.get(land1, 0) + count
             logging.debug("SD count BUKRS=%s LAND1=%s count=%d", bukrs, land1, count)
 
+    if failed_bukrs:
+        raise HanaQueryError(
+            f"SD count failed for {len(failed_bukrs)} company code(s): {failed_bukrs}"
+        )
     return sorted(per_country.items())
 
 
@@ -403,7 +413,7 @@ def fetch_invoiced_order_count_per_country(cursor, month_date):
         return cursor.fetchall()
     except (Error, ProgrammingError) as e:
         logging.exception('Error fetching invoiced order count per country: %s', e)
-        return []
+        raise HanaQueryError('Error fetching invoiced order count per country') from e
 
 # --- Core Monitoring Logic (functional style) ---
 
@@ -522,8 +532,7 @@ def _collect_sd(cursor, writer, sid, month_date, load_id, runtime_rows=None):
 def collect_rows(cursor, writer, sid, month_date, load_id, only="all"):
     """Fetch metrics from HANA and append rows to the writer."""
     if not cursor:
-        logging.error("No database cursor available. Skipping collection.")
-        return
+        raise HanaQueryError("No database cursor available.")
 
     if only == "sd":
         logging.info("Collection scoped to SD invoicing only (month=%s).", month_date.isoformat())
