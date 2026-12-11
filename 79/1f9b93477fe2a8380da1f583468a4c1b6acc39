@@ -1,0 +1,33 @@
+HANDOVER.md
+  s_1d8500abecb125::t_938ca93ed11020 1-46
+  s_0ec5b68590d8d3::t_bc236a6e3238c8 47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "791f9b93477fe2a8380da1f583468a4c1b6acc39",
+  "prompts": {},
+  "humans": {
+    "h_68aa7c6eef36a2": {
+      "author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_0ec5b68590d8d3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7d8a7c71-ba20-493f-8ebd-765f9337a35f",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Eduard <e.zaynullin@gmail.com>"
+    },
+    "s_1d8500abecb125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "18d57b65-706f-497d-ae04-464f2828c46f",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  }
+}
