@@ -17,7 +17,7 @@ Last updated: 2026-12-14 (end of second session)
 
 ## Dashboard moved to BTP (2026-12-14)
 
-The Looker report is replaced by a page in the LATAM Billing Dashboard app: `https://latam-billing.cfapps.eu10.hana.ondemand.com/o2c-e2e-perf` (repo `fs-latam-billing-dashboard`, commit `2665194`, route `/o2c-e2e-perf`, API `/api/v1/o2c/monthly`). Same users as the LATAM dashboard, link only. Data: `v_o2c_monthly_table` through CF service `o2c-bq`. Remaining work: OPEN_ITEMS #20.
+The Looker report is replaced by a page in the LATAM Billing Dashboard app: `https://latam-billing.cfapps.eu10.hana.ondemand.com/o2c-e2e-perf` (repo `fs-latam-billing-dashboard`, commit `2665194`, route `/o2c-e2e-perf`, API `/api/v1/o2c/monthly`). Same users as the LATAM dashboard, link only. Data: `v_o2c_monthly_table` through CF service `o2c-bq`. Second release the same day added Trend, New market, unit toggle, coverage column and the sample label. Looker stays in parallel. Remaining work: OPEN_ITEMS #20.
 
 ## State at the end of the session (2026-12-14)
 

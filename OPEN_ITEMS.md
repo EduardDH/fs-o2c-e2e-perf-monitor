@@ -169,7 +169,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 ## P3: dashboard and operations
 
 ### 12. Dashboard redesign for the baseline
-- **Status:** replaced by the BTP page (item 20). Done there: stacked bar per market, index vs baseline with amber/red, rank, month selector, flow toggle, ᴿ marker. Still open there: new-market view, trend with legend, per-1,000-orders display, coverage column (item 8), sample label for XI/rating (`xi_sample_note` is only a tooltip). Data side (applied to BigQuery):  `*_display` text columns, `rank_complete`, `baseline_seconds`, `index_vs_baseline`, `total_per_1000_orders`, `volume_band`, `xi_sample_note`. Remaining: build the Looker layout (stacked bar, new-market view, trend legend, shared date control)
+- **Status:** replaced by the BTP page (item 20). Done there: stacked bar per market, index vs baseline with amber/red, rank, month selector, flow toggle, ᴿ marker. Also done there (2026-12-14, second release): Trend tab with legend (toggle per market, default top 5 by volume, dashed baseline), New-market tab (months since first data vs baseline, orders per month), unit toggle (s per order / s per 1,000 orders), coverage column (amber below 95%, from the `coverage` snapshot rows), visible "sample" badge on XI/rating headers plus a note under the table. Still open there: a shared month control across tabs, and a real go-live date per market (the New-market tab uses the first month in the data, which starts 2026-04). Data side (applied to BigQuery):  `*_display` text columns, `rank_complete`, `baseline_seconds`, `index_vs_baseline`, `total_per_1000_orders`, `volume_band`, `xi_sample_note`. Remaining: build the Looker layout (stacked bar, new-market view, trend legend, shared date control)
 - **Changes:**
   - Name the unit: "processing seconds per order (all parallel jobs)".
   - Add a baseline per flow (median across markets). Show each market as an index against it (100 = baseline), with amber/red thresholds.
@@ -222,11 +222,13 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **Remaining:**
   - **Key scope:** the key is wider than needed (license measurement). Replace it with a read-only account (`bigquery.dataViewer` on `o2c_e2e_perf`, `bigquery.jobUser`) via `cf update-user-provided-service o2c-bq`. No code change.
   - **Access decision:** the page is open to everyone who has `Viewer`, and `sap_subaccount_everyone` grants it to all subaccount users. Confirm that is wanted for these numbers.
-  - **Dashboard gaps:** see item 12 (new-market view, trend, per-1,000 display, coverage column, sample label).
+  - **Dashboard gaps:** see item 12 (shared month control, go-live dates).
+  - **Access (decided 2026-12-14):** open to everyone with `Viewer`, confirmed by the user. Looker stays in parallel for now.
+  - **Data to look at (trend tab):** every BRIM market dips in 2026-07 and PK jumps from about 5 s to about 26 s in 2026-08 and stays there. Check whether the July dip is a loader/sample artefact (single-day XI sample) and what changed for PK in August (XI per message).
+  - **Dashboard repo docs:** done (2026-12-14, `docs/OPEN_ITEMS.md` and `CLAUDE.md` in `fs-latam-billing-dashboard`).
   - **Findings to explain in the footnote or a note:** SD markets cluster at index 100 because 17 of 23 share one regional XI value (2.749 s, ᴿ), so their ranking is not meaningful until item 3 is resolved. PY payment is 18.6 s per order (polling design, a real finding, index 728).
   - **History view:** only `v_o2c_monthly_table` is used. `v_o2c_historical` is not read yet.
-  - **Looker:** decide when to switch it off; then close item 13.
-  - **Dashboard repo docs:** add the page to its `docs/OPEN_ITEMS.md` and `CLAUDE.md` (not done yet).
+  - **Looker:** kept in parallel (user, 2026-12-14); decide the switch-off date later, then close item 13.
   - **Dependabot alert:** the push reported alert 48 on `fs-latam-billing-dashboard`; not looked at.
 
 ## Findings 2026-12-14 (view completeness check)
