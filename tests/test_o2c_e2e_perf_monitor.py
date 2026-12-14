@@ -222,7 +222,7 @@ class _FailingCursor:
 
 
 class _ScriptedCursor:
-    """Returns the T001 list, then fails on every per-BUKRS SD count."""
+    """Returns the T001 list, then fails on every per-country SD count."""
 
     def __init__(self):
         self._last = None
@@ -251,8 +251,8 @@ def test_fetchers_raise_on_hana_error(fn, args):
         fn(_FailingCursor(), *args)
 
 
-def test_sd_count_reports_all_failed_company_codes():
-    with pytest.raises(o2c.HanaQueryError, match="2 company code"):
+def test_sd_count_reports_all_failed_countries():
+    with pytest.raises(o2c.HanaQueryError, match="2 country"):
         o2c.fetch_sd_invoiced_order_count_per_country(
             _ScriptedCursor(), date(2026, 11, 1)
         )
@@ -368,3 +368,83 @@ def test_normalize_jobmon_countries_maps_ve_to_vz_and_merges():
     rows = [("VE", "FPY1", 10.0), ("VZ", "FPY1", 5.0), ("VZ", "ZSD_VF06", 3.0), ("PH", "FPY1", 7.0)]
     out = dict(((c, t), r) for c, t, r in o2c.normalize_jobmon_countries(rows))
     assert out == {("VZ", "FPY1"): 15.0, ("VZ", "ZSD_VF06"): 3.0, ("PH", "FPY1"): 7.0}
+
+
+class _SdCursor:
+    """T001 with two AR company codes and one BR; records SD count SQL."""
+
+    def __init__(self):
+        self.sql = []
+        self._rows = None
+
+    def execute(self, sql, *a, **kw):
+        self.sql.append(sql)
+        if "FROM T001" in sql:
+            self._rows = [("6001", "AR"), ("6002", "AR"), ("7001", "BR")]
+        else:
+            self._rows = [(10,) if "'6001'" in sql else (0,)]
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0]
+
+
+def test_sd_count_one_distinct_query_per_country():
+    cur = _SdCursor()
+    result = o2c.fetch_sd_invoiced_order_count_per_country(cur, date(2026, 11, 1))
+    assert result == [("AR", 10)]
+    count_sql = [q for q in cur.sql if "COUNT(DISTINCT a.BSTNK)" in q]
+    assert len(count_sql) == 2
+    assert "IN ('6001', '6002')" in count_sql[0]
+
+
+class _BrimCursor:
+    """Both formula tables (GC suffix 13, RB suffix 45) cover Nov 2026."""
+
+    def __init__(self, ranges):
+        self.ranges = ranges
+        self.sql = []
+        self._row = None
+
+    def execute(self, sql, *a, **kw):
+        self.sql.append(sql)
+        if "MIN(BILLCRDATE)" in sql:
+            for table, rng in self.ranges.items():
+                if f'"{table}"' in sql:
+                    self._row = rng
+                    return
+            raise o2c.ProgrammingError("invalid table name")
+        self._row = None
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return [("TR", 22)]
+
+
+_NOV = {
+    "/1FE/0GC004IT13": ("20261102", "20261126"),
+    "/1FE/0GC004IT14": ("20261201", "20261214"),
+    "/1FE/0RB004IT45": ("20261101", "20261130"),
+    "/1FE/0RB004IT44": ("20261001", "20261031"),
+}
+
+
+def test_brim_count_distinct_po_over_overlapping_tables_only():
+    cur = _BrimCursor(_NOV)
+    assert o2c.fetch_invoiced_order_count_per_country(cur, date(2026, 11, 1)) == [("TR", 22)]
+    final = cur.sql[-1]
+    assert "COUNT(DISTINCT u.ZZ_PO_NUMBER)" in final
+    assert "BILLCRDATE >= '20261101' AND BILLCRDATE < '20261201'" in final
+    assert "0GC004IT13" in final and "0RB004IT45" in final
+    assert "0GC004IT14" not in final and "0RB004IT44" not in final
+
+
+def test_brim_count_fails_when_formula_table_misses_month():
+    shifted = dict(_NOV)
+    shifted["/1FE/0RB004IT45"] = ("20261201", "20261214")
+    with pytest.raises(o2c.HanaQueryError, match="does not cover"):
+        o2c.fetch_invoiced_order_count_per_country(_BrimCursor(shifted), date(2026, 11, 1))

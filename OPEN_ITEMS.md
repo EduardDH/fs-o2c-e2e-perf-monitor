@@ -104,7 +104,12 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **Fix:** divide by the same order count as the other BRIM stages, using the monthly sum from the daily table (item 2).
 
 ### 7. One order definition for SD and BRIM
-- **Status:** open (decided 2026-12-14: definition below agreed by the user)
+- **Status:** code done, reload pending (2026-12-14): loader and tests changed (38 tests pass), validated on DP1 for 202611. Remaining: user confirms the reload of 202604–202611 (all `avg_seconds` change), then the README gets the new order definition. Result below.
+- **Result (DP1, 202611, new counts):**
+  - BRIM date field: `BILLCRDATE` (billing creation date, never empty). Each monthly table holds exactly one month (GC13 Nov 02–26, RB45 Nov 01–30). The loader reads the formula table and its neighbours only when their `BILLCRDATE` range overlaps the month, and raises `HanaQueryError` if the GC or RB formula table does not cover the month.
+  - BRIM orders: TR 22.3M (was 52.6M), TW 14.0M, PK 12.1M, PH 11.9M, GR 9.8M, MY 8.7M, ES 6.6M, HK 4.4M, PL 4.3M, BD 3.0M, SG 2.9M, CY 1.2M, PT 0.8M, Z1 0.4M. Runtime 44 s.
+  - SD orders (distinct `BSTNK` per country, one query per country): AR 13.3M (was 23.7M), CL 3.4M, PE 3.6M, DE 8,455, and 19 more countries. The per-country query does not hit the memory limit (AR checked). Runtime about 14 min for 23 countries, so the monthly run is slower; accepted.
+  - Not needed: the weekly-split fallback.
 - **Problem:**
   - **SD** counts `COUNT(DISTINCT BSTNK)` per company code, then adds them up per country (L368-388). A PO number used in two company codes of one country is counted twice.
   - **BRIM** counts distinct `(BUKRS, ZZ_PO_NUMBER, BILLDOCNO)` (L415-419), so an order with several billing documents counts several times. This lowers BRIM's per-order value.

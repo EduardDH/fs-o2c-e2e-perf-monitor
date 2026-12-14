@@ -338,13 +338,15 @@ def fetch_jobmon_runtime(cursor, tcodes, month_date):
 def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
     """
     Count of unique customer purchase orders (VBAK.BSTNK) invoiced in the
-    target month, grouped by country.
+    target month, per country (T001-LAND1). A PO number used in several
+    company codes of one country is counted once, the same order definition
+    as the BRIM flow.
 
-    Runs one query per company code (BUKRS) and aggregates to country in
-    Python. The single-query form (4-way join with COUNT DISTINCT BSTNK over
-    a whole month of VBRP) overflows the HANA statement memory limit on
-    busy months; per-BUKRS queries keep each query's memory footprint
-    bounded.
+    Runs one query per country (all company codes of the country in one
+    IN list). The single all-country query (4-way join with COUNT DISTINCT
+    BSTNK over a whole month of VBRP) overflows the HANA statement memory
+    limit on busy months; per-country queries keep the footprint bounded
+    (checked on DP1, Nov 2026, AR).
     """
     next_month = _first_of_next_month(month_date)
     start_str = month_date.strftime('%Y%m%d')
@@ -359,15 +361,20 @@ def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
         logging.exception('Error fetching T001 BUKRS list: %s', e)
         raise HanaQueryError('Error fetching T001 BUKRS list') from e
 
-    per_country = {}
-    failed_bukrs = []
+    bukrs_by_country = {}
     for bukrs, land1 in bukrs_rows:
+        bukrs_by_country.setdefault(land1, []).append(bukrs)
+
+    per_country = {}
+    failed_countries = []
+    for land1, bukrs_list in sorted(bukrs_by_country.items()):
+        in_list = ", ".join(f"'{b}'" for b in sorted(bukrs_list))
         sql = f"""
             SELECT COUNT(DISTINCT a.BSTNK)
             FROM VBRK k
             JOIN VBRP v ON k.VBELN = v.VBELN
             JOIN VBAK a ON v.AUBEL = a.VBELN
-            WHERE k.BUKRS = '{bukrs}'
+            WHERE k.BUKRS IN ({in_list})
               AND v.ERDAT >= '{start_str}'
               AND v.ERDAT < '{end_str}'
               AND v.AUBEL <> ''
@@ -377,55 +384,99 @@ def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
             cursor.execute(sql)
             row = cursor.fetchone()
         except (Error, ProgrammingError):
-            logging.exception('Error fetching SD count for BUKRS=%s', bukrs)
-            failed_bukrs.append(bukrs)
+            logging.exception('Error fetching SD count for LAND1=%s', land1)
+            failed_countries.append(land1)
             continue
         count = int(row[0]) if row and row[0] else 0
         if count > 0:
-            per_country[land1] = per_country.get(land1, 0) + count
-            logging.debug("SD count BUKRS=%s LAND1=%s count=%d", bukrs, land1, count)
+            per_country[land1] = count
+            logging.debug("SD count LAND1=%s count=%d", land1, count)
 
-    if failed_bukrs:
+    if failed_countries:
         raise HanaQueryError(
-            f"SD count failed for {len(failed_bukrs)} company code(s): {failed_bukrs}"
+            f"SD count failed for {len(failed_countries)} country(ies): {failed_countries}"
         )
     return sorted(per_country.items())
 
 
+def _brim_table_month_range(cursor, table):
+    """Return (min, max) BILLCRDATE of a BRIM billing table, or None if the
+    table does not exist or is empty."""
+    try:
+        cursor.execute(
+            f'SELECT MIN(BILLCRDATE), MAX(BILLCRDATE) FROM "{table}" '
+            "WHERE BILLCRDATE <> '' AND BILLCRDATE <> '00000000'"
+        )
+        row = cursor.fetchone()
+    except (Error, ProgrammingError):
+        logging.info("BRIM table %s not readable, skipping", table)
+        return None
+    if not row or not row[0]:
+        return None
+    return row[0], row[1]
+
+
 def fetch_invoiced_order_count_per_country(cursor, month_date):
     """
-    Invoiced order count per country from /1FE/0GC004IT<NN> and /1FE/0RB004IT<NN>
-    tables for the target month. NN derived from the month using:
+    Unique customer orders invoiced in the target month per country (BRIM):
+    COUNT(DISTINCT ZZ_PO_NUMBER) per T001-LAND1 over the union of the
+    /1FE/0GC004IT<NN> and /1FE/0RB004IT<NN> tables, filtered on the billing
+    creation date BILLCRDATE. Same order definition as the SD flow.
+
+    Table suffix (monthly tables):
       GC: November 2025 = 01  =>  suffix = (year - 2025) * 12 + month - 10
       RB: March 2023    = 01  =>  suffix = (year - 2023) * 12 + month - 2
+    The table of the formula suffix and both neighbours are inspected; only
+    tables whose BILLCRDATE range overlaps the month are read. If the formula
+    table of GC or RB does not cover the month, the formula is out of sync
+    with the data and the run fails instead of loading another month.
     """
     year, month = month_date.year, month_date.month
-    gc_suffix = (year - 2025) * 12 + month - 10
-    rb_suffix = (year - 2023) * 12 + month - 2
-    gc_table = f'/1FE/0GC004IT{gc_suffix:02d}'
-    rb_table = f'/1FE/0RB004IT{rb_suffix:02d}'
+    start_str = month_date.strftime('%Y%m%d')
+    end_str = _first_of_next_month(month_date).strftime('%Y%m%d')
 
+    formulas = {
+        'GC': (year - 2025) * 12 + month - 10,
+        'RB': (year - 2023) * 12 + month - 2,
+    }
+    tables = []
+    for kind, suffix in formulas.items():
+        covered = False
+        for candidate in (suffix - 1, suffix, suffix + 1):
+            if candidate < 1:
+                continue
+            table = f'/1FE/0{kind}004IT{candidate:02d}'
+            rng = _brim_table_month_range(cursor, table)
+            if rng is None:
+                continue
+            lo, hi = rng
+            if lo < end_str and hi >= start_str:
+                tables.append(table)
+                covered = covered or candidate == suffix
+        if not covered:
+            raise HanaQueryError(
+                f"BRIM {kind} table /1FE/0{kind}004IT{suffix:02d} does not "
+                f"cover {start_str[:6]}: check the suffix formula"
+            )
+
+    union = "\n            UNION ALL\n            ".join(
+        f"SELECT BUKRS, ZZ_PO_NUMBER FROM \"{t}\" "
+        f"WHERE BILLCRDATE >= '{start_str}' AND BILLCRDATE < '{end_str}'"
+        for t in tables
+    )
     sql = f"""
-        SELECT t.LAND1, SUM(combined.order_count) AS total_orders
+        SELECT t.LAND1, COUNT(DISTINCT u.ZZ_PO_NUMBER) AS total_orders
         FROM (
-            SELECT BUKRS, COUNT(*) AS order_count
-            FROM (SELECT DISTINCT BUKRS, ZZ_PO_NUMBER, BILLDOCNO FROM "{gc_table}")
-            GROUP BY BUKRS
-            UNION ALL
-            SELECT BUKRS, COUNT(*) AS order_count
-            FROM (SELECT DISTINCT BUKRS, ZZ_PO_NUMBER, BILLDOCNO FROM "{rb_table}")
-            GROUP BY BUKRS
-        ) combined
-        JOIN T001 t ON combined.BUKRS = t.BUKRS
+            {union}
+        ) u
+        JOIN T001 t ON u.BUKRS = t.BUKRS
         WHERE t.LAND1 IS NOT NULL AND t.LAND1 <> ''
+          AND u.ZZ_PO_NUMBER <> ''
         GROUP BY t.LAND1
     """
 
     try:
-        logging.info(
-            "Fetching invoiced order counts from tables: %s, %s",
-            gc_table, rb_table,
-        )
+        logging.info("Fetching invoiced order counts from tables: %s", tables)
         cursor.execute(sql)
         return cursor.fetchall()
     except (Error, ProgrammingError) as e:
