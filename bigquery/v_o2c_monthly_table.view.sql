@@ -28,6 +28,9 @@
 --     index_vs_baseline: 100 * total_complete_seconds / baseline_seconds (100 = baseline).
 --   * total_per_1000_orders: total_complete_seconds * 1000, for readable small values.
 --   * volume_band / volume_band_sort: order volume class (compare small markets with small ones).
+--   * jobmon_coverage / jobmon_unmapped_seconds / coverage_flag (#8): share of the country's
+--     zbc_jobmon job-seconds that belong to a counted stage (0..1); flag 'low coverage' below 0.95.
+--     Rows come from the loader (flow 'coverage'); NULL for months loaded before it existed.
 --   * xi_sample_days / xi_sample_note: number of distinct sample days of the month in
 --     o2c_window_samples; 0 = months loaded before the sampler (single-day sample).
 WITH base AS (
@@ -125,9 +128,22 @@ samples AS (
   FROM `dh-fs-sap-development-8865.o2c_e2e_perf.o2c_window_samples`
   GROUP BY sid, month
 ),
+cov AS (
+  SELECT month, country, sid,
+    ARRAY_AGG(avg_seconds ORDER BY load_ts DESC LIMIT 1)[OFFSET(0)]     AS jobmon_coverage,
+    ARRAY_AGG(runtime_seconds ORDER BY load_ts DESC LIMIT 1)[OFFSET(0)] AS jobmon_unmapped_seconds
+  FROM `dh-fs-sap-development-8865.o2c_e2e_perf.o2c_metric_snapshots`
+  WHERE flow = 'coverage' AND stage_code = 'jobmon_coverage'
+  GROUP BY month, country, sid
+),
 enriched AS (
-  SELECT b.*, COALESCE(sm.xi_sample_days, 0) AS xi_sample_days
-  FROM base b LEFT JOIN samples sm ON sm.sid = b.sid AND sm.month = b.month
+  SELECT b.*, COALESCE(sm.xi_sample_days, 0) AS xi_sample_days,
+         cv.jobmon_coverage, cv.jobmon_unmapped_seconds,
+         CASE WHEN cv.jobmon_coverage IS NULL THEN 'no coverage data'
+              WHEN cv.jobmon_coverage < 0.95 THEN 'low coverage' ELSE 'ok' END AS coverage_flag
+  FROM base b
+  LEFT JOIN samples sm ON sm.sid = b.sid AND sm.month = b.month
+  LEFT JOIN cov cv ON cv.sid = b.sid AND cv.month = b.month AND cv.country = b.country
 ),
 ranked AS (
   SELECT e.*,

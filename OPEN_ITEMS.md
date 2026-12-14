@@ -136,7 +136,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
   7. **Reload:** after the user confirms, reload 202604–202611. All `avg_seconds` values of both flows change, because the order count is the denominator of every stage.
 
 ### 8. Stage coverage: unmapped jobs
-- **Status:** open (inputs found 2026-12-14, see Findings below: `8110*` jobs for PL/TR and about 6,875 `FKKBIX_MA` jobs with an empty country)
+- **Status:** partly done (2026-12-14): coverage KPI in the loader (flow `coverage`, stage `jobmon_coverage` = mapped ÷ total job-seconds per country, `runtime_seconds` = unmapped seconds; `jobmon_unattributed` for jobs without country) and in the view (`jobmon_coverage`, `coverage_flag`). Findings below. Not done: moving the tcode mappings into config (no value without new stages), mapping `8110*` and `ZSD_INVOICE_TO_S3` (needs a decision from O2C/BRIM experts), coverage outside `ZBC_JOBMON` (TBTCO jobs)
 - **Problem:**
   - Only the tcodes `FKKBIX_MA`, `FKKINV_MA`, `FPCOPARA`, `FPY1`, `ZSD_VF06`, `ZSD_VF31F` and the `8105*` jobs are counted.
   - Market-specific logic in other jobs (custom Z-jobs, output, posting, clearing) is invisible, so such a market looks cheaper.
@@ -154,7 +154,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
   - Optional: split cost into fixed (per run) and variable (seconds per order) by regression of runtime against orders over runs or days. Use the variable part as the main comparison KPI for new markets.
 
 ### 10. XI excludes failed and retried messages
-- **Status:** open (enhancement)
+- **Status:** blocked (decision needed, 2026-12-14): in `SXMSPMAST` for Dec 10–14 `003` has 4–8M messages a day, other states (`017`, `021`, `023`, `014`, `001`) 50–110k a day. Their meaning (error, retry, other interface traffic) is not verified, so an error rate would be a guess. Needs the XI/Basis team to confirm which states are failures of order messages
 - **Problem:** only `MSGSTATE = '003'` counts (L246). Errors and retries also use system time and are a performance signal.
 - **Fix:** add an error rate per country (failed ÷ total messages) as a separate KPI. Decide whether to include the processing time of messages that were reprocessed.
 
@@ -193,12 +193,12 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **Fix:** export the DDL of `o2c_metric_snapshots`, `v_o2c_monthly_table` and `v_o2c_historical` (and the new daily table, item 2) into `bigquery/` in the repo. View changes for items 4, 5 and 12 should then be versioned.
 
 ### 16. Alert when a run fails or loads no rows
-- **Status:** open
+- **Status:** code done (2026-12-14): `--check [--month YYYYMM]` fails with a non-zero exit when brim, sd or xi rows are missing for the month. Needs a cron entry on the server and a channel for the alert (cron mail or other, user decides)
 - **Problem:** the Sep–Nov 2026 failures went unnoticed for 4 months. The non-zero exit code is visible only in cron.
 - **Fix:** cron wrapper or mail on non-zero exit, and/or a scheduled BigQuery check ("no `load_id` for the previous month by the 3rd").
 
 ### 17. New monthly `/1FE/` tables need grants
-- **Status:** open
+- **Status:** code done (2026-12-14): `--check` also tries to read the `/1FE/` tables of the month and the next two months; an existing table without SELECT (error 258) is reported. Needs the same cron entry. Basis may still be asked for a role-based grant
 - **Problem:** `DATADOG_MONI` has object-level grants. Each new monthly `/1FE/0GC004IT<NN>` / `/1FE/0RB004IT<NN>` table may need a new grant, otherwise the monthly run fails.
 - **Fix:** ask Basis for a schema-level or role-based grant, or for a monthly grant step. At minimum, check the grant before the 2nd of each month.
 
@@ -222,3 +222,9 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **BRIM CT:** only rating jobs carry the code CT; other stages are n/a under CT (assumption: TRNC runs on the TR jobs, not verified).
 - **SD:** VZ payment ran under the jobmon code `VE`: fixed in the loader (`_JOBMON_COUNTRY_ALIASES`), applies to new loads. VZ payment for Aug–Nov is still missing until a reload. HU has no FPY1 jobs and DE has neither XI nor FPY1 jobs, so those stages are n/a.
 - **Item 8 input:** `8110*` jobs run for PL (13,000 in 2 weeks) and TR (2,180), unmapped. About 6,875 `FKKBIX_MA` jobs in Nov have an empty country in `ZBC_JOBMON`, so their cost is not attributed to any market.
+
+## Findings 2026-12-14 (coverage, Nov 2026, DP1)
+
+- `ZBC_JOBMON` holds only 7 tcodes. The 6 mapped ones cover almost all job-seconds. The only unmapped one is `ZSD_INVOICE_TO_S3` (about 90k s in 11 countries), so coverage below 97% shows only for DE, KH, MM, NO, SE and a few more.
+- **Jobs without country:** about 7.6M job-seconds (roughly 10% of all `ZBC_JOBMON` time) have an empty country, so they are in no market's per-order figure. Needs a decision on how to attribute them (by job name, by variant, or by the order share).
+- `8110*` jobs (PL, TR) are outside `ZBC_JOBMON` and still unmapped.

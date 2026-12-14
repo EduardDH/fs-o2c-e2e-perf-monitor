@@ -335,6 +335,62 @@ def fetch_jobmon_runtime(cursor, tcodes, month_date):
         raise HanaQueryError('Error fetching jobmon runtime') from e
 
 
+def fetch_jobmon_coverage(cursor, mapped_tcodes, month_date):
+    """Job-seconds in zbc_jobmon per country, split into mapped and unmapped tcodes.
+
+    Returns [(country, mapped_seconds, unmapped_seconds)]. An empty country is
+    returned as '' (jobs that cannot be attributed to a market).
+    """
+    month_str = month_date.strftime('%Y%m')
+    tcode_list = ",".join(f"'{t}'" for t in sorted(mapped_tcodes))
+    sql = f"""
+        SELECT
+            country,
+            SUM(CASE WHEN TCODE IN ({tcode_list}) THEN avgdur * jobcount ELSE 0 END),
+            SUM(CASE WHEN TCODE IN ({tcode_list}) THEN 0 ELSE avgdur * jobcount END)
+        FROM zbc_jobmon
+        WHERE LEFT(startts, 6) = '{month_str}'
+        GROUP BY country
+    """
+    try:
+        cursor.execute(sql)
+        rows = cursor.fetchall()
+    except (Error, ProgrammingError) as e:
+        logging.exception('Error fetching jobmon coverage: %s', e)
+        raise HanaQueryError('Error fetching jobmon coverage') from e
+    merged = {}
+    for country, mapped, unmapped in rows:
+        country = _JOBMON_COUNTRY_ALIASES.get(country or "", country or "")
+        m, u = merged.get(country, (0.0, 0.0))
+        merged[country] = (m + float(mapped or 0), u + float(unmapped or 0))
+    return [(c, m, u) for c, (m, u) in sorted(merged.items())]
+
+
+def write_coverage_rows(writer, sid, month_date, load_id, coverage_rows):
+    """Coverage KPI rows (flow 'coverage'), see OPEN_ITEMS #8.
+
+    Per country: stage 'jobmon_coverage' with avg_seconds = mapped / (mapped +
+    unmapped) job-seconds (0..1) and runtime_seconds = unmapped seconds.
+    Jobs without country: stage 'jobmon_unattributed' with their job-seconds.
+    """
+    for country, mapped, unmapped in coverage_rows:
+        total = mapped + unmapped
+        if total <= 0:
+            continue
+        if not country:
+            writer.add_row(
+                month=month_date, country="UNATTRIBUTED", sid=sid, flow="coverage",
+                stage_code="jobmon_unattributed", avg_seconds=None,
+                order_count=None, runtime_seconds=total, load_id=load_id,
+            )
+            continue
+        writer.add_row(
+            month=month_date, country=country, sid=sid, flow="coverage",
+            stage_code="jobmon_coverage", avg_seconds=mapped / total,
+            order_count=None, runtime_seconds=unmapped, load_id=load_id,
+        )
+
+
 def fetch_sd_invoiced_order_count_per_country(cursor, month_date):
     """
     Count of unique customer purchase orders (VBAK.BSTNK) invoiced in the
@@ -740,6 +796,10 @@ def collect_rows(cursor, writer, sid, month_date, load_id, only="all", samples=N
 
     _collect_sd(cursor, writer, sid, month_date, load_id, runtime_rows=sd_rows)
 
+    coverage_rows = fetch_jobmon_coverage(cursor, all_tcodes, month_date)
+    write_coverage_rows(writer, sid, month_date, load_id, coverage_rows)
+    logging.info("Wrote jobmon coverage for %d countries", len(coverage_rows))
+
     logging.info("collect_rows complete.")
 
 
@@ -952,6 +1012,88 @@ def main_samples(config, dry_run=False, day_arg=None):
             logging.exception("Failed to close HANA DB connection cleanly.")
 
 
+# --- Run check (OPEN_ITEMS #16, #17) ---
+
+def _brim_table_names(month_date):
+    year, month = month_date.year, month_date.month
+    gc = (year - 2025) * 12 + month - 10
+    rb = (year - 2023) * 12 + month - 2
+    return [f'/1FE/0GC004IT{gc:02d}', f'/1FE/0RB004IT{rb:02d}']
+
+
+def check_grants(cursor, month_date):
+    """Return a list of problems with the BRIM monthly tables of ``month_date``.
+
+    A table that does not exist yet is fine (not created before month end);
+    an existing table without SELECT privilege (HANA error 258) is a problem.
+    """
+    problems = []
+    for table in _brim_table_names(month_date):
+        try:
+            cursor.execute(f'SELECT 1 FROM "{table}" LIMIT 1')
+            cursor.fetchall()
+        except (Error, ProgrammingError) as e:
+            code = e.args[0] if e.args else None
+            if code == 258:
+                problems.append(f"no SELECT privilege on {table}")
+            elif code == 259:
+                logging.info("Check: %s does not exist yet", table)
+            else:
+                problems.append(f"cannot read {table}: {e}")
+    return problems
+
+
+def check_monthly_load(config, month_date, sid):
+    """Return problems with the BigQuery load of ``month_date`` (empty list = ok).
+
+    Expects rows of the flows brim, sd and xi in the latest snapshot per stage.
+    """
+    bq_cfg = config["bigquery"]
+    cred_path = pathlib.Path(__file__).parent.resolve() / bq_cfg["credentials_file"]
+    creds = service_account.Credentials.from_service_account_file(str(cred_path))
+    client = bigquery.Client(project=bq_cfg["project_id"], credentials=creds)
+    table = f"{bq_cfg['project_id']}.{bq_cfg['dataset_id']}.o2c_metric_snapshots"
+    job = client.query(
+        f"SELECT flow, COUNT(*) AS n FROM `{table}` "
+        "WHERE month = @m AND sid = @sid GROUP BY flow",
+        job_config=bigquery.QueryJobConfig(query_parameters=[
+            bigquery.ScalarQueryParameter("m", "DATE", month_date),
+            bigquery.ScalarQueryParameter("sid", "STRING", sid),
+        ]),
+    )
+    counts = {r["flow"]: r["n"] for r in job.result()}
+    return [
+        f"no {flow} rows in BigQuery for {month_date.strftime('%Y%m')}"
+        for flow in ("brim", "sd", "xi") if not counts.get(flow)
+    ]
+
+
+def main_check(config, month_arg=None):
+    """Check the monthly load and the grants; raise (non-zero exit) on any problem."""
+    sid = config["HANA_DB_cred"]["SID"]
+    month_date = resolve_month(month_arg)
+    problems = check_monthly_load(config, month_date, sid)
+    conn, cursor = connect_db(config)
+    if not conn or not cursor:
+        problems.append("cannot connect to HANA for the grant check")
+    else:
+        try:
+            for m in (month_date, _first_of_next_month(month_date),
+                      _first_of_next_month(_first_of_next_month(month_date))):
+                problems.extend(check_grants(cursor, m))
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                logging.exception("Failed to close HANA DB connection cleanly.")
+    if problems:
+        for p in problems:
+            logging.error("CHECK FAILED: %s", p)
+        raise RuntimeError("O2C check failed: " + "; ".join(problems))
+    logging.info("Check ok for %s", month_date.strftime('%Y%m'))
+    print(f"OK {month_date.strftime('%Y%m')}")
+
+
 def main(config, dry_run=False, only="all", month_arg=None):
     """Run once: fetch from HANA, write to BigQuery (or stdout in dry-run)."""
     writer = setup_bigquery(config, dry_run=dry_run)
@@ -1006,6 +1148,12 @@ if __name__ == "__main__":
         help="Load the XI/rating window samples of one day (see SAMPLE_WINDOWS) instead of the monthly run.",
     )
     parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Check that the previous month is loaded in BigQuery and that the monthly "
+             "/1FE/ tables are readable; exit non-zero on any problem (for cron alerts).",
+    )
+    parser.add_argument(
         "--day",
         default=None,
         help="Day for --samples (YYYYMMDD). Defaults to yesterday.",
@@ -1022,7 +1170,9 @@ if __name__ == "__main__":
             config["LogFile"]["path"]
             + f"/o2c_e2e_{config['HANA_DB_cred']['SID']}.log"
         )
-        if args.samples:
+        if args.check:
+            main_check(config, month_arg=args.month)
+        elif args.samples:
             main_samples(config, dry_run=args.dry_run, day_arg=args.day)
         else:
             main(config, dry_run=args.dry_run, only=args.only, month_arg=args.month)

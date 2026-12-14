@@ -350,6 +350,7 @@ def test_collect_rows_uses_samples_for_xi_and_rating(monkeypatch):
     monkeypatch.setattr(o2c, "fetch_jobmon_runtime", lambda *a, **k: [])
     monkeypatch.setattr(o2c, "fetch_invoiced_order_count_per_country", lambda *a, **k: [])
     monkeypatch.setattr(o2c, "fetch_sd_invoiced_order_count_per_country", lambda *a, **k: [])
+    monkeypatch.setattr(o2c, "fetch_jobmon_coverage", lambda *a, **k: [("PH", 90.0, 10.0)])
 
     class W:
         rows = []
@@ -364,6 +365,8 @@ def test_collect_rows_uses_samples_for_xi_and_rating(monkeypatch):
     by_stage = {r["stage_code"]: r for r in w.rows if r["country"] == "PH"}
     assert by_stage["xi_avg"]["avg_seconds"] == 2.0
     assert by_stage["rating"]["avg_seconds"] == 0.5
+    assert by_stage["jobmon_coverage"]["avg_seconds"] == pytest.approx(0.9)
+
 def test_normalize_jobmon_countries_maps_ve_to_vz_and_merges():
     rows = [("VE", "FPY1", 10.0), ("VZ", "FPY1", 5.0), ("VZ", "ZSD_VF06", 3.0), ("PH", "FPY1", 7.0)]
     out = dict(((c, t), r) for c, t, r in o2c.normalize_jobmon_countries(rows))
@@ -448,3 +451,62 @@ def test_brim_count_fails_when_formula_table_misses_month():
     shifted["/1FE/0RB004IT45"] = ("20261201", "20261214")
     with pytest.raises(o2c.HanaQueryError, match="does not cover"):
         o2c.fetch_invoiced_order_count_per_country(_BrimCursor(shifted), date(2026, 11, 1))
+
+
+class _RecordingWriter:
+    def __init__(self):
+        self.rows = []
+
+    def add_row(self, **kw):
+        self.rows.append(kw)
+
+
+class _CoverageCursor:
+    def execute(self, sql, *a, **kw):
+        self.sql = sql
+
+    def fetchall(self):
+        # (country, mapped, unmapped): VE is the jobmon alias of VZ, '' has no country
+        return [("PL", 90, 10), ("VE", 50, 0), ("VZ", 50, 50), ("", 30, 0)]
+
+
+def test_jobmon_coverage_merges_aliases_and_keeps_unattributed():
+    rows = o2c.fetch_jobmon_coverage(_CoverageCursor(), ["FPY1"], date(2026, 11, 1))
+    assert rows == [("", 30.0, 0.0), ("PL", 90.0, 10.0), ("VZ", 100.0, 50.0)]
+
+
+def test_write_coverage_rows_ratio_and_unattributed():
+    w = _RecordingWriter()
+    o2c.write_coverage_rows(
+        w, "DP1", date(2026, 11, 1), "lid",
+        [("", 30.0, 0.0), ("PL", 90.0, 10.0), ("XX", 0.0, 0.0)],
+    )
+    by_country = {r["country"]: r for r in w.rows}
+    assert set(by_country) == {"UNATTRIBUTED", "PL"}
+    assert by_country["PL"]["avg_seconds"] == pytest.approx(0.9)
+    assert by_country["PL"]["runtime_seconds"] == 10.0
+    assert by_country["PL"]["flow"] == "coverage"
+    assert by_country["UNATTRIBUTED"]["stage_code"] == "jobmon_unattributed"
+    assert by_country["UNATTRIBUTED"]["runtime_seconds"] == 30.0
+
+
+class _GrantCursor:
+    """Table named in ``errors`` fails with the given HANA error code."""
+
+    def __init__(self, errors):
+        self.errors = errors
+
+    def execute(self, sql, *a, **kw):
+        for table, code in self.errors.items():
+            if f'"{table}"' in sql:
+                raise o2c.ProgrammingError(code, "error")
+
+    def fetchall(self):
+        return []
+
+
+def test_check_grants_flags_missing_privilege_not_missing_table():
+    cur = _GrantCursor({"/1FE/0GC004IT14": 258, "/1FE/0RB004IT46": 259})
+    problems = o2c.check_grants(cur, date(2026, 12, 1))
+    assert problems == ["no SELECT privilege on /1FE/0GC004IT14"]
+    assert o2c.check_grants(_GrantCursor({}), date(2026, 12, 1)) == []
