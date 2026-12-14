@@ -328,3 +328,39 @@ def test_collect_window_samples_writes_both_windows():
     assert rating[0]["message_count"] == 10 and rating[0]["runtime_seconds"] == 300.0
     assert any("'20261209000000'" in q for q in cur.sql)
     assert any("'20261209120000'" in q for q in cur.sql)
+
+
+def test_aggregate_window_samples_sums_over_windows():
+    rows = [
+        {"country": "PH", "flow": "xi", "runtime_seconds": 60.0, "message_count": 20},
+        {"country": "PH", "flow": "xi", "runtime_seconds": 20.0, "message_count": 20},
+        {"country": "PH", "flow": "brim", "runtime_seconds": 100.0, "message_count": 20},
+        {"country": "PH", "flow": "brim", "runtime_seconds": 50.0, "message_count": None},
+        {"country": "TR", "flow": "xi", "runtime_seconds": 5.0, "message_count": 0},
+    ]
+    xi, rating = o2c.aggregate_window_samples(rows)
+    assert xi["PH"]["message_count"] == 40 and xi["PH"]["xi_avg_seconds"] == 2.0
+    assert rating == {"PH": (100.0, 20)}
+    assert "TR" not in xi
+
+
+def test_collect_rows_uses_samples_for_xi_and_rating(monkeypatch):
+    monkeypatch.setattr(o2c, "fetch_xi_performance_metrics",
+                        lambda *a, **k: pytest.fail("legacy XI path used"))
+    monkeypatch.setattr(o2c, "fetch_jobmon_runtime", lambda *a, **k: [])
+    monkeypatch.setattr(o2c, "fetch_invoiced_order_count_per_country", lambda *a, **k: [])
+    monkeypatch.setattr(o2c, "fetch_sd_invoiced_order_count_per_country", lambda *a, **k: [])
+
+    class W:
+        rows = []
+        def add_row(self, **kw): self.rows.append(kw)
+
+    w = W()
+    samples = [
+        {"country": "PH", "flow": "xi", "runtime_seconds": 80.0, "message_count": 40},
+        {"country": "PH", "flow": "brim", "runtime_seconds": 20.0, "message_count": 40},
+    ]
+    o2c.collect_rows(object(), w, "DP1", date(2026, 12, 1), "lid", samples=samples)
+    by_stage = {r["stage_code"]: r for r in w.rows if r["country"] == "PH"}
+    assert by_stage["xi_avg"]["avg_seconds"] == 2.0
+    assert by_stage["rating"]["avg_seconds"] == 0.5
