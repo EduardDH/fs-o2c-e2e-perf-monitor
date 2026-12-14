@@ -293,6 +293,23 @@ def fetch_brim_rating_jobs_runtime(cursor, day_date):
         raise HanaQueryError('Error fetching BRIM rating jobs runtime') from e
 
 
+# zbc_jobmon uses the ISO code VE for Venezuela payment jobs, while the SD and
+# XI side use VZ. Map to the canonical code before joining with order counts.
+_JOBMON_COUNTRY_ALIASES = {"VE": "VZ"}
+
+
+def normalize_jobmon_countries(rows):
+    """Apply _JOBMON_COUNTRY_ALIASES to (country, tcode, runtime) rows and merge duplicates."""
+    merged = {}
+    for country, tcode, runtime in rows:
+        country = _JOBMON_COUNTRY_ALIASES.get(country, country)
+        if runtime is None:
+            merged.setdefault((country, tcode), None)
+            continue
+        merged[(country, tcode)] = (merged.get((country, tcode)) or 0) + runtime
+    return [(c, t, r) for (c, t), r in merged.items()]
+
+
 def fetch_jobmon_runtime(cursor, tcodes, month_date):
     """zbc_jobmon runtime per (country, TCODE) for the target month."""
     if not tcodes:
@@ -312,7 +329,7 @@ def fetch_jobmon_runtime(cursor, tcodes, month_date):
     """
     try:
         cursor.execute(sql)
-        return cursor.fetchall()
+        return normalize_jobmon_countries(cursor.fetchall())
     except (Error, ProgrammingError) as e:
         logging.exception('Error fetching jobmon runtime: %s', e)
         raise HanaQueryError('Error fetching jobmon runtime') from e

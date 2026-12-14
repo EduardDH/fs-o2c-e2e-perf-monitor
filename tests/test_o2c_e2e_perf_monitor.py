@@ -364,3 +364,7 @@ def test_collect_rows_uses_samples_for_xi_and_rating(monkeypatch):
     by_stage = {r["stage_code"]: r for r in w.rows if r["country"] == "PH"}
     assert by_stage["xi_avg"]["avg_seconds"] == 2.0
     assert by_stage["rating"]["avg_seconds"] == 0.5
+def test_normalize_jobmon_countries_maps_ve_to_vz_and_merges():
+    rows = [("VE", "FPY1", 10.0), ("VZ", "FPY1", 5.0), ("VZ", "ZSD_VF06", 3.0), ("PH", "FPY1", 7.0)]
+    out = dict(((c, t), r) for c, t, r in o2c.normalize_jobmon_countries(rows))
+    assert out == {("VZ", "FPY1"): 15.0, ("VZ", "ZSD_VF06"): 3.0, ("PH", "FPY1"): 7.0}
