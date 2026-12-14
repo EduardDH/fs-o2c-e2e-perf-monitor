@@ -86,9 +86,10 @@ Dashboard showed SD payments of 18.6 s for PY (others 0.01-0.4 s). Investigated 
 ## Window sampling for XI and rating (2026-12-14)
 
 - New mode `python3 o2c_e2e_perf_monitor.py --samples [--day YYYYMMDD] [--dry-run]` loads raw sums for two windows (EXETIMEST 00:00–02:00 and 10:00–12:00, the LATAM and APAC peaks) into `o2c_window_samples` (DDL: `bigquery/o2c_window_samples.sql`, not created yet).
-- Planned cron: `0 3 * * 4,0` (Thursday and Sunday, loads yesterday = Wednesday / Saturday).
+- Cron **not yet added** (needs the user): `0 3 * * 4,0 cd /datafs/home/dlhadm/fs-o2c-e2e-perf-monitor && /usr/bin/python3.11 o2c_e2e_perf_monitor.py --samples >> log/o2c_samples_$(date +\%Y\%m\%d_\%H\%M\%S).log 2>&1` (Thursday and Sunday, loads yesterday = Wednesday / Saturday).
+- 2026-12-14: table `o2c_window_samples` created in BigQuery (`sample_window` column, since WINDOW is reserved). Loader deployed to the server (md5 `eddacb119f7ef1b3b3aacb109ebb9da0`, backup `o2c_e2e_perf_monitor.py.bak_20261214`). First real run for 2026-12-12 loaded 84 rows (exit 0, one load_id).
 - Dry-run on DP1 for 2026-12-12: 84 sample rows. Observation: `GLOVO_ES_ORDERS` (212 s/message) and `GLOVO_PT_ORDERS` (54 s/message) are far above all others (about 3 s/message), probably queue waiting in INIT→EXE. Review before they enter the Total.
-- Not deployed. The monthly run is unchanged and still uses the single-day sample.
+- The monthly run is unchanged and still uses the single-day sample.
 
 ## Not done yet
 

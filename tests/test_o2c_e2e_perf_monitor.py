@@ -321,7 +321,7 @@ def test_collect_window_samples_writes_both_windows():
     cur = _FakeCursor([("BE_SO_PH_PRD", 10, 20.0)], [("PH", 300.0), ("PH", None)])
     w = _ListWriter()
     o2c.collect_window_samples(cur, w, "DP1", date(2026, 12, 9), "lid")
-    assert {r["window"] for r in w.rows} == {"00-02", "10-12"}
+    assert {r["sample_window"] for r in w.rows} == {"00-02", "10-12"}
     xi = [r for r in w.rows if r["flow"] == "xi"]
     rating = [r for r in w.rows if r["flow"] == "brim"]
     assert len(xi) == 2 and len(rating) == 2
