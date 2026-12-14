@@ -3,21 +3,21 @@
 Work list for the O2C E2E Performance Monitor. It was created from the business review on 2026-12-14.
 
 - **Goal of every item:** one cross-market baseline, **processing seconds per order** with all parallel jobs added up (see [README.md](README.md#metric-definition-baseline-principle)).
-- **How to work it:** go top-down. Update `Status` when an item starts or finishes. Record the result (commit, validation) in the item, and record the state in [HANDOVER.md](HANDOVER.md).
+- **How to work it:** `main` is the default branch; commit and push directly to `main`, no PRs (user decision 2026-12-14). Go top-down. Update `Status` when an item starts or finishes. Record the result (commit, validation) in the item, and record the state in [HANDOVER.md](HANDOVER.md).
 - **Status values:** `open`, `in progress`, `blocked (reason)`, `done (date, commit)`.
 - **Priority:**
   - **P1:** the dashboard shows wrong or misleading numbers.
   - **P2:** the baseline is not comparable across markets.
   - **P3:** dashboard usability and operations.
 
-Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
+Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`) as of commit `620606f`; the file is now `o2c_e2e_perf_monitor.py` and the line numbers have moved.
 
 ---
 
 ## P1: wrong or misleading numbers
 
 ### 1. Revert FPY1 elapsed-time change (`b1129ae`)
-- **Status:** in progress (reverted on `main` as `6101714`, pushed; server md5 matches the reverted code, verified 2026-12-14; waiting for PR #2 merge)
+- **Status:** done (2026-12-14, `6101714`, merged via PR #2; tests pass; server md5 matched the reverted loader before any redeploy)
 - **Problem:**
   - `b1129ae` (only on `main`) changed FPY1 runtime to `SUM(maxdur)` (elapsed time) and set it to NULL for polling countries (more than 1000 runs per month).
   - Elapsed time depends on how many jobs run in parallel, so a market with 40 jobs looks faster than one with 10. That breaks the baseline principle.
@@ -32,7 +32,7 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Done when:** the revert is merged, tests pass, and the server file md5 still matches the reverted code.
 
 ### 2. XI and Rating are sampled from one day, not the month
-- **Status:** in progress (2026-12-14: table `o2c_window_samples` created, sampler deployed, cron `0 3 * * 4,0` active, monthly run reads the samples (PR `feat/monthly-from-samples`, not deployed). Remaining: deploy that PR, mark XI/rating as "sample" in the dashboard until a full month exists (first full month: Jan 2027 data for Dec samples), then close)
+- **Status:** in progress (2026-12-14): decided on two fixed windows (00:00–02:00, 10:00–12:00) on Wednesday and Saturday instead of a daily load. Done: table `o2c_window_samples` in BigQuery, `--samples` mode, cron `0 3 * * 4,0` on the server (verified), monthly run reads the samples, loader deployed (server md5 `c955d3bdf6d42ef0d27b62db810b7bac` = `main`), first load for 2026-12-12 (84 rows). Remaining: samples accumulate (first thin month is Dec 2026, full from Jan 2027); mark XI/rating as "sample" in Looker until a month has at least 8 sample days
 - **Problem:**
   - `xi_day = date.today() - 1` (L565) is used for XI (L566) and rating (L588).
   - The cron runs on the 2nd, so "month M" gets the traffic of day 1 of month M+1.
@@ -131,7 +131,7 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
   7. **Reload:** after the user confirms, reload 202604–202611. All `avg_seconds` values of both flows change, because the order count is the denominator of every stage.
 
 ### 8. Stage coverage: unmapped jobs
-- **Status:** open
+- **Status:** open (inputs found 2026-12-14, see Findings below: `8110*` jobs for PL/TR and about 6,875 `FKKBIX_MA` jobs with an empty country)
 - **Problem:**
   - Only the tcodes `FKKBIX_MA`, `FKKINV_MA`, `FPCOPARA`, `FPY1`, `ZSD_VF06`, `ZSD_VF31F` and the `8105*` jobs are counted.
   - Market-specific logic in other jobs (custom Z-jobs, output, posting, clearing) is invisible, so such a market looks cheaper.
@@ -180,11 +180,11 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Check:** the Looker data source field mapping and cached schema against `v_o2c_monthly_table`, and the date range and controls. Jan–Mar 2026 have no data (the first month loaded is 2026-04).
 
 ### 14. `v_o2c_monthly_table` has no XI rows
-- **Status:** open
+- **Status:** done (2026-12-14): by design, XI is joined per country into the flow rows (`xi_seconds`, `xi_message_count`, `xi_scope`); the view has no xi rows. Documented in the header of `bigquery/v_o2c_monthly_table.view.sql`
 - **Check:** whether this is by design (XI joined per country into the flow rows, as the screenshot suggests) or a gap. Document the view logic.
 
 ### 15. BigQuery schema and view SQL not in the repo
-- **Status:** in progress (2026-12-14: `bigquery/o2c_window_samples.sql` and both view definitions exported to `bigquery/`; still missing: `o2c_metric_snapshots` and `o2c_metric_names` DDL)
+- **Status:** in progress (2026-12-14): `o2c_window_samples` DDL and both view definitions (plus the previous `v_o2c_monthly_table`) are in `bigquery/`; still missing: DDL of `o2c_metric_snapshots` and `o2c_metric_names`
 - **Fix:** export the DDL of `o2c_metric_snapshots`, `v_o2c_monthly_table` and `v_o2c_historical` (and the new daily table, item 2) into `bigquery/` in the repo. View changes for items 4, 5 and 12 should then be versioned.
 
 ### 16. Alert when a run fails or loads no rows
@@ -198,11 +198,11 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Fix:** ask Basis for a schema-level or role-based grant, or for a monthly grant step. At minimum, check the grant before the 2nd of each month.
 
 ### 18. December 2026 run
-- **Status:** open
+- **Status:** open (note: the run on 2027-01-02 is the first to read window samples; December will have only the sample days loaded by then, so XI/rating are thin. Also check the Thursday/Sunday sample runs in `log/o2c_samples_*.log`)
 - **Check:** after the cron run on 2027-01-02 07:00, check `log/` on the server and the rows for 202612 in BigQuery.
 
 ### 19. Repo hygiene
-- **Status:** open
+- **Status:** done (2026-12-14): Latin filename, INFO logging, `tests/*` tracked (PR #3); `main` is the default branch, all stale branches deleted locally and on the remote
 - **Changes:**
   - Rename the loader to a Latin `o2c_e2e_perf_monitor.py`. The Cyrillic "с" breaks shell completion and grep, and differs from the server name.
   - Make `main` and `feat/bigquery-migration` consistent, then delete the stale branches (`docs/handover-update`, `fix/*`).

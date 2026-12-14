@@ -61,7 +61,7 @@ Looker Studio "O2C End-to-End Performance Monitor"
 | `HANDOVER.md` | State, history, server access |
 | `OPEN_ITEMS.md` | Work list of gaps and fixes |
 
-- **Default branch:** `feat/bigquery-migration`.
+- **Default branch:** `main` (push directly, no PRs).
 - **`main`:** additionally holds commit `b1129ae` (FPY1 change, to be reverted, see OPEN_ITEMS #1).
 - **`tests/*` is in `.gitignore`:** the test file is tracked anyway (force-added), so new test files need `git add -f`.
 

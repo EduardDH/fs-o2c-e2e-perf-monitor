@@ -1,17 +1,28 @@
 # O2C E2E Performance Monitor: current state and handover
 
-Last updated: 2026-12-14
+Last updated: 2026-12-14 (end of session)
 
 ## Next session: start here
 
 1. Read [README.md](README.md), especially "Metric definition (baseline principle)".
-2. Work through [OPEN_ITEMS.md](OPEN_ITEMS.md) top-down, starting with **#1 (revert `b1129ae`)**.
-3. Per item: create a branch from `feat/bigquery-migration` (the default branch), fix it, run the tests and a `--dry-run` on the server, then open a PR. Update the item's `Status` in OPEN_ITEMS.md and add the result to this file.
-4. Business decisions taken on 2026-12-14:
+2. Check the SD reload below (is VZ payment present for Aug–Nov in `v_o2c_monthly_table`?).
+3. Continue [OPEN_ITEMS.md](OPEN_ITEMS.md). Open P1/P2 items: #3 and #4 Looker part, #5, #6, #7 (decided, not started), #8–#10. Operations: #13, #16–#18.
+4. Workflow (user decision 2026-12-14): `main` is the default branch. Commit and push directly to `main`, no PRs. Run the tests and a `--dry-run` first. Update the item's `Status` in OPEN_ITEMS.md and add the result to this file.
+5. Business decisions taken on 2026-12-14:
    - **#3:** keep the copied regional XI values and mark them as regional.
    - **#7:** order count = unique customer orders invoiced in the month. BRIM uses distinct `ZZ_PO_NUMBER` per country with a date filter; SD uses distinct `BSTNK` per country.
+   - **#2:** XI and rating come from two fixed windows (00:00–02:00 and 10:00–12:00) on Wednesday and Saturday.
    - If a new business decision comes up, prepare the options with data from DP1 and ask the user. Don't choose yourself.
-5. Don't deploy or reload BigQuery without the user's confirmation. Never print credentials.
+6. Ask before deploying, reloading BigQuery or deleting things. Never print credentials. DP1 may be queried read-only (user confirmed 2026-12-14).
+
+## State at the end of the session (2026-12-14)
+
+- **Repo:** only `main` exists (default, local and remote). Loader is `o2c_e2e_perf_monitor.py`; 35 tests pass.
+- **Server:** runs the current `main` loader (md5 `c955d3bdf6d42ef0d27b62db810b7bac`, includes window sampling and the VE to VZ fix). Backups: `o2c_e2e_perf_monitor.py.bak_20261211`, `.bak_20261214`, `.bak_pr7`, `.bak_main`; crontab backup `crontab.bak_20261214`.
+- **Cron:** `0 7 2 * *` monthly run, and `0 3 * * 4,0 ... --samples` (Thursday/Sunday, loads Wednesday/Saturday).
+- **BigQuery:** new table `o2c_window_samples` (84 rows for 2026-12-12). `v_o2c_monthly_table` replaced with the new view (xi_scope, missing_stages, na_stages, is_complete, total_complete_seconds); old definition in `bigquery/previous/`.
+- **SD reload (pending at the time of writing):** the user approved reloading Aug–Nov to fix VZ payment (payment jobs are logged as `VE`). Plan: `--only sd --month 2026MM` for 202608–202611, so XI and rating stay untouched. A dry-run for 202611 was started on the server and had not reported yet; the real reload had **not** been run. Verify before repeating.
+- **Not done:** Looker changes (regional marker and footnote, `total_complete_seconds` ranking, n/a as "–", sample label for XI/rating, dashboard redesign #12), item 7 and the per-order XI/rating (#5, #6).
 
 ## Decision 2026-12-14: metric principle
 
@@ -81,7 +92,7 @@ Dashboard showed SD payments of 18.6 s for PY (others 0.01-0.4 s). Investigated 
 
 ## Progress 2026-12-14
 
-- OPEN_ITEMS #1: `b1129ae` reverted locally on `main` (`6101714`). Loader and tests are identical to `feat/bigquery-migration`; 29 tests pass. Not pushed. Server md5 not compared yet (SSH key not loaded). Local md5: `663c78deb457ec625c673b1964311f1b`.
+- OPEN_ITEMS #1 done: `b1129ae` reverted (`6101714`). #11 closed (no change needed). #19 done. #4 and #14 done in BigQuery; #2, #3, #15 in progress (see OPEN_ITEMS).
 
 ## Window sampling for XI and rating (2026-12-14)
 
@@ -91,7 +102,7 @@ Dashboard showed SD payments of 18.6 s for PY (others 0.01-0.4 s). Investigated 
 - Dry-run on DP1 for 2026-12-12: 84 sample rows. Observation: `GLOVO_ES_ORDERS` (212 s/message) and `GLOVO_PT_ORDERS` (54 s/message) are far above all others (about 3 s/message), probably queue waiting in INIT→EXE. Review before they enter the Total.
 - The monthly run now reads the samples of the target month from `o2c_window_samples` (Σ seconds ÷ Σ messages per country; latest load per day and window). Without samples (months before Dec 2026, dry-run) it falls back to the single-day sample with a warning. Not deployed yet (PR `feat/monthly-from-samples`).
 
-## Views: proposed version (2026-12-14)
+## Views (applied 2026-12-14)
 
 - `bigquery/v_o2c_historical.view.sql` is the deployed definition (exported). `bigquery/v_o2c_monthly_table.view.sql` is the new version, **applied**.
 - **Applied to BigQuery on 2026-12-14** (previous definition kept in `bigquery/previous/`). Before: the deployed view took XI from `xi_median`. The sampling mode writes no median, so after the monthly run reads samples (PR #7), new months lose their XI in the Total until the new view (which uses `xi_avg`) is applied. Apply the view together with deploying PR #7.
@@ -115,4 +126,4 @@ All open work is tracked in [OPEN_ITEMS.md](OPEN_ITEMS.md):
 ## Notes
 
 - Never print credentials. Local `config.json` and the service-account JSON are untracked/ignored; keep them out of commits.
-- Repo state: default branch `feat/bigquery-migration` (local `main` is stale). Server has no git; deploy is a file copy of the loader to `o2c_e2e_perf_monitor.py` (Latin "c").
+- Repo state: default branch `main`. Server has no git; deploy is a file copy of the loader to `o2c_e2e_perf_monitor.py` (Latin "c").
