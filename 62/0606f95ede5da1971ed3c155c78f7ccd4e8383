@@ -1,0 +1,19 @@
+HANDOVER.md
+  s_d985f1f1c12bdb::t_1e960be7cbc635 3,38-53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "620606f95ede5da1971ed3c155c78f7ccd4e8383",
+  "prompts": {},
+  "sessions": {
+    "s_d985f1f1c12bdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c2daae8b-ae2e-4c66-ac97-a7db3d0bab11",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  }
+}
