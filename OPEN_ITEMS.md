@@ -88,7 +88,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 ## P2: baseline not comparable across markets
 
 ### 5. Express XI per order, not per message
-- **Status:** open (depends on 2)
+- **Status:** done as assumption (2026-12-14, user): 1 XI message = 1 order, so the per-message value is shown as per order. Marked in the view column `legend_note` and in the README. The exact solution (orders counted in the same windows) is not built; revisit if the assumption proves wrong
 - **Problem:**
   - `xi_avg` is average seconds per message. If a market sends several messages per order, its order-creation cost per order is understated.
   - It is also a different unit from the job stages.
@@ -99,7 +99,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **Note:** `INIT→EXE` includes waiting in the queue, not only processing. Accept this as an approximation, and document it in the README.
 
 ### 6. Express Rating per order, not per XI message
-- **Status:** open (depends on 2 and 3)
+- **Status:** done as assumption (2026-12-14, user): same assumption as item 5; rating stays job-seconds ÷ XI messages of the sample windows
 - **Problem:** rating runtime is divided by the XI message count (L598-606). That denominator is regional for LATAM and CLM, and not an order count.
 - **Fix:** divide by the same order count as the other BRIM stages, using the monthly sum from the daily table (item 2).
 
@@ -136,7 +136,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
   7. **Reload:** after the user confirms, reload 202604–202611. All `avg_seconds` values of both flows change, because the order count is the denominator of every stage.
 
 ### 8. Stage coverage: unmapped jobs
-- **Status:** partly done (2026-12-14): coverage KPI in the loader (flow `coverage`, stage `jobmon_coverage` = mapped ÷ total job-seconds per country, `runtime_seconds` = unmapped seconds; `jobmon_unattributed` for jobs without country) and in the view (`jobmon_coverage`, `coverage_flag`). Findings below. Not done: moving the tcode mappings into config (no value without new stages), mapping `8110*` and `ZSD_INVOICE_TO_S3` (needs a decision from O2C/BRIM experts), coverage outside `ZBC_JOBMON` (TBTCO jobs)
+- **Status:** partly done (2026-12-14): coverage KPI in loader and view. Variant-to-country mapping added in the loader (`_VARIANT_COUNTRY`, `PGOW*` = PH; confirmed by the user). Nov 2026 effect on DP1: TR `FPCOPARA` 2.0M to 4.9M job-seconds, TW 0.74M to 1.99M, HK 0.31M to 0.84M, GR, ES, PT, CY, PH, CZ also up; 0.92M job-seconds stay without country (payment variants such as `ACH01`, and `BW*`, `RD*`, `PMO*`, `I_PSPO`). Not deployed or reloaded yet. Still open: unmapped variants, `8110*` jobs, `ZSD_INVOICE_TO_S3`, tcode config
 - **Problem:**
   - Only the tcodes `FKKBIX_MA`, `FKKINV_MA`, `FPCOPARA`, `FPY1`, `ZSD_VF06`, `ZSD_VF31F` and the `8105*` jobs are counted.
   - Market-specific logic in other jobs (custom Z-jobs, output, posting, clearing) is invisible, so such a market looks cheaper.

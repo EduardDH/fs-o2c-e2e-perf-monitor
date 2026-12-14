@@ -33,6 +33,8 @@ The dashboard compares the system performance of markets against one baseline, f
 | sd | `invoicing` | `ZBC_JOBMON` tcode `ZSD_VF06` | `VBRK`/`VBRP`/`VBAK`, distinct `BSTNK` per country (all company codes of the country together) |
 | sd | `printing` | `ZBC_JOBMON` tcode `ZSD_VF31F` | same |
 
+**XI and rating unit (decision 2026-12-14):** both are computed per XI message (XI = Σ seconds ÷ Σ messages in the sample windows; rating = rating job-seconds ÷ XI messages) and are shown as per order under the assumption **1 XI message = 1 order**. This understates markets that send several messages per order. The view column `legend_note` carries this text for the dashboard legend.
+
 **Order definition (both flows):** unique customer orders invoiced in the month, per country. A PO or order number used in several company codes or billing documents counts once. The loader fails if the BRIM monthly tables do not cover the month.
 
 The `ZBC_JOBMON` columns are `CLIENT, EXTRUNID, STARTTS, ENDTS, TCODE, COUNTRY, SMTP_ADDR, JOBCOUNT, MINDUR, MAXDUR, AVGDUR`. The table has no "items processed" column. Runtime per run = `AVGDUR * JOBCOUNT`.

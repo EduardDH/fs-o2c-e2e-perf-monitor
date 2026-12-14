@@ -31,6 +31,8 @@
 --   * jobmon_coverage / jobmon_unmapped_seconds / coverage_flag (#8): share of the country's
 --     zbc_jobmon job-seconds that belong to a counted stage (0..1); flag 'low coverage' below 0.95.
 --     Rows come from the loader (flow 'coverage'); NULL for months loaded before it existed.
+--   * legend_note: constant legend text for the dashboard, including the assumption
+--     1 XI message = 1 order (decision 2026-12-14, OPEN_ITEMS #5, #6).
 --   * xi_sample_days / xi_sample_note: number of distinct sample days of the month in
 --     o2c_window_samples; 0 = months loaded before the sampler (single-day sample).
 WITH base AS (
@@ -188,5 +190,6 @@ SELECT
        WHEN CONTAINS_SUBSTR(na_stages, 'payment') THEN '–'
        WHEN CONTAINS_SUBSTR(missing_stages, 'payment') THEN 'no data'
        ELSE '–' END AS payment_display,
-  IF(total_complete_seconds IS NOT NULL, FORMAT('%.3f', total_complete_seconds), 'incomplete') AS total_display
+  IF(total_complete_seconds IS NOT NULL, FORMAT('%.3f', total_complete_seconds), 'incomplete') AS total_display,
+  'Total = processing seconds per order, all parallel jobs added up. XI and rating are seconds per XI message, counted as per order (assumption: 1 message = 1 order). ᴿ = regional XI value (LATAM / CLM), the same for all member countries. XI and rating come from samples (see xi_sample_note). "no data" = expected but missing, "–" = does not apply.' AS legend_note
 FROM ranked r

@@ -298,6 +298,40 @@ def fetch_brim_rating_jobs_runtime(cursor, day_date):
 _JOBMON_COUNTRY_ALIASES = {"VE": "VZ"}
 
 
+# Jobs in zbc_jobmon without a country (about 10% of the job-seconds, Nov 2026) carry
+# the selection variant as the third word of EXTRUNID ('COPR 20261104 VPTR00').
+# Confirmed by the user on 2026-12-14 (OPEN_ITEMS #8); other variants stay unattributed.
+_VARIANT_COUNTRY = {
+    "VPTR00": "TR", "YTW002": "TW", "VPGR0": "GR", "YHK002": "HK",
+    "VPES": "ES", "VP_PT": "PT", "I_ICCY": "CY", "PSP_CZ": "CZ",
+}
+_VARIANT_COUNTRY_PREFIXES = (("PGOW", "PH"),)
+
+
+def country_for_variant(variant):
+    """Country of a selection variant, or '' when the variant is not mapped."""
+    variant = (variant or "").strip()
+    if variant in _VARIANT_COUNTRY:
+        return _VARIANT_COUNTRY[variant]
+    for prefix, country in _VARIANT_COUNTRY_PREFIXES:
+        if variant.startswith(prefix):
+            return country
+    return ""
+
+
+def attribute_empty_countries(rows):
+    """(country, tcode, variant, value) rows -> (country, tcode, value) rows.
+
+    Rows with an empty country get the country of their variant when it is mapped.
+    """
+    out = []
+    for country, tcode, variant, value in rows:
+        if not country:
+            country = country_for_variant(variant)
+        out.append((country, tcode, value))
+    return out
+
+
 def normalize_jobmon_countries(rows):
     """Apply _JOBMON_COUNTRY_ALIASES to (country, tcode, runtime) rows and merge duplicates."""
     merged = {}
@@ -320,16 +354,17 @@ def fetch_jobmon_runtime(cursor, tcodes, month_date):
         SELECT
             country,
             TCODE,
+            SUBSTR_AFTER(SUBSTR_AFTER(EXTRUNID, ' '), ' ') AS variant,
             SUM(avgdur * jobcount) AS runtime
         FROM zbc_jobmon
         WHERE
           LEFT(startts, 6) = '{month_str}'
           AND TCODE IN ({tcode_list})
-        GROUP BY country, TCODE
+        GROUP BY country, TCODE, SUBSTR_AFTER(SUBSTR_AFTER(EXTRUNID, ' '), ' ')
     """
     try:
         cursor.execute(sql)
-        return normalize_jobmon_countries(cursor.fetchall())
+        return normalize_jobmon_countries(attribute_empty_countries(cursor.fetchall()))
     except (Error, ProgrammingError) as e:
         logging.exception('Error fetching jobmon runtime: %s', e)
         raise HanaQueryError('Error fetching jobmon runtime') from e
@@ -346,11 +381,12 @@ def fetch_jobmon_coverage(cursor, mapped_tcodes, month_date):
     sql = f"""
         SELECT
             country,
+            SUBSTR_AFTER(SUBSTR_AFTER(EXTRUNID, ' '), ' ') AS variant,
             SUM(CASE WHEN TCODE IN ({tcode_list}) THEN avgdur * jobcount ELSE 0 END),
             SUM(CASE WHEN TCODE IN ({tcode_list}) THEN 0 ELSE avgdur * jobcount END)
         FROM zbc_jobmon
         WHERE LEFT(startts, 6) = '{month_str}'
-        GROUP BY country
+        GROUP BY country, SUBSTR_AFTER(SUBSTR_AFTER(EXTRUNID, ' '), ' ')
     """
     try:
         cursor.execute(sql)
@@ -359,7 +395,8 @@ def fetch_jobmon_coverage(cursor, mapped_tcodes, month_date):
         logging.exception('Error fetching jobmon coverage: %s', e)
         raise HanaQueryError('Error fetching jobmon coverage') from e
     merged = {}
-    for country, mapped, unmapped in rows:
+    for country, variant, mapped, unmapped in rows:
+        country = country or country_for_variant(variant)
         country = _JOBMON_COUNTRY_ALIASES.get(country or "", country or "")
         m, u = merged.get(country, (0.0, 0.0))
         merged[country] = (m + float(mapped or 0), u + float(unmapped or 0))

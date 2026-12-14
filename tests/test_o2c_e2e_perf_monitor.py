@@ -466,13 +466,15 @@ class _CoverageCursor:
         self.sql = sql
 
     def fetchall(self):
-        # (country, mapped, unmapped): VE is the jobmon alias of VZ, '' has no country
-        return [("PL", 90, 10), ("VE", 50, 0), ("VZ", 50, 50), ("", 30, 0)]
+        # (country, variant, mapped, unmapped): VE is the jobmon alias of VZ,
+        # '' has no country; VPTR00 is the variant of TR, ZZZ is not mapped
+        return [("PL", "", 90, 10), ("VE", "", 50, 0), ("VZ", "", 50, 50),
+                ("", "ZZZ", 30, 0), ("", "VPTR00", 40, 0), ("TR", "", 5, 5)]
 
 
 def test_jobmon_coverage_merges_aliases_and_keeps_unattributed():
     rows = o2c.fetch_jobmon_coverage(_CoverageCursor(), ["FPY1"], date(2026, 11, 1))
-    assert rows == [("", 30.0, 0.0), ("PL", 90.0, 10.0), ("VZ", 100.0, 50.0)]
+    assert rows == [("", 30.0, 0.0), ("PL", 90.0, 10.0), ("TR", 45.0, 5.0), ("VZ", 100.0, 50.0)]
 
 
 def test_write_coverage_rows_ratio_and_unattributed():
@@ -524,3 +526,35 @@ def test_collect_rows_only_jobs_skips_xi_and_rating(monkeypatch):
     w = _RecordingWriter()
     o2c.collect_rows(object(), w, "DP1", date(2026, 11, 1), "lid", only="jobs", samples=[])
     assert [r["stage_code"] for r in w.rows] == ["jobmon_coverage"]
+
+
+def test_country_for_variant_exact_prefix_and_unknown():
+    assert o2c.country_for_variant("VPTR00") == "TR"
+    assert o2c.country_for_variant("PGOW04") == "PH"
+    assert o2c.country_for_variant("PGOW1") == "PH"
+    assert o2c.country_for_variant("ACH01") == ""
+    assert o2c.country_for_variant(None) == ""
+
+
+def test_attribute_empty_countries_only_fills_empty_country():
+    rows = [
+        ("", "FPCOPARA", "VPTR00", 100.0),   # empty country, mapped variant -> TR
+        ("", "FPCOPARA", "ACH01", 7.0),      # empty country, unmapped variant stays empty
+        ("GR", "FPCOPARA", "VPTR00", 5.0),   # country present, variant ignored
+    ]
+    assert o2c.attribute_empty_countries(rows) == [
+        ("TR", "FPCOPARA", 100.0), ("", "FPCOPARA", 7.0), ("GR", "FPCOPARA", 5.0),
+    ]
+
+
+class _JobmonCursor:
+    def execute(self, sql, *a, **kw):
+        self.sql = sql
+
+    def fetchall(self):
+        return [("TR", "FPCOPARA", "", 10.0), ("", "FPCOPARA", "VPTR00", 90.0)]
+
+
+def test_fetch_jobmon_runtime_adds_attributed_seconds_to_country():
+    rows = o2c.fetch_jobmon_runtime(_JobmonCursor(), ["FPCOPARA"], date(2026, 11, 1))
+    assert rows == [("TR", "FPCOPARA", 100.0)]
