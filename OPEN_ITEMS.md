@@ -50,7 +50,7 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Done when:** the daily load has run for a full month, and the monthly XI and rating values come from at least 28 days.
 
 ### 3. Regional XI copied to every member country
-- **Status:** in progress (2026-12-14: view column `xi_scope` written in `bigquery/v_o2c_monthly_table.view.sql`, validated by query on Nov data, not applied to BigQuery. Remaining: apply the view, mark regional XI in the Looker table/trend, add the footnote)
+- **Status:** view part done (2026-12-14: `xi_scope` applied in the view). Remaining in Looker: mark regional XI cells and add the footnote
 - **Problem:**
   - `_REGION_FAN_OUT` (L81-86) gives every country in a region the full regional XI average and message count. LATAM covers 15 countries; CLM covers KH, MM and LA.
   - The dashboard shows identical XI values (1.04 for all LATAM, 0.59 for KH and LA).
@@ -71,7 +71,7 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Done when:** regional XI values are visibly marked in the table and the trend, and no dashboard total adds up the copied message counts.
 
 ### 4. Total treats missing data as 0
-- **Status:** in progress (2026-12-14: `missing_stages`, `is_complete`, `total_complete_seconds` in the proposed view, validated on Nov data, not applied. Remaining: apply the view, use `total_complete_seconds` for ranking in Looker, show n/a as "–" and missing as "no data". Open question: which BRIM countries really have no rating jobs)
+- **Status:** done in BigQuery (2026-12-14: view `v_o2c_monthly_table` applied with `missing_stages`, `na_stages`, `is_complete`, `total_complete_seconds`). Remaining in Looker: rank by `total_complete_seconds`, show n/a as "–" and missing as "no data"
 - **Problem:**
   - The Total adds only the non-null stages. A market with missing data looks cheaper; for example, DE sd shows 3.0 with no XI and no payment.
   - "n/a" (the stage does not exist for the flow) and "no data" (expected but missing) are not distinguished.
@@ -208,3 +208,12 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
   - Make `main` and `feat/bigquery-migration` consistent, then delete the stale branches (`docs/handover-update`, `fix/*`).
   - Remove `tests/*` from `.gitignore`.
   - Set logging to INFO (L33).
+
+---
+
+## Findings 2026-12-14 (view completeness check)
+
+- **BRIM rating:** the `8105*` rating jobs exist only for CT, CY, GR, PL, TR (DP1 `TBTCO`, 2 weeks, daily runs). BD, ES, HK, MY, PH, PK, PT, SG, TW have none, so rating is n/a there (set in the view).
+- **BRIM CT:** only rating jobs carry the code CT; other stages are n/a under CT (assumption: TRNC runs on the TR jobs, not verified).
+- **SD:** VZ payment ran under the jobmon code `VE`: fixed in the loader (`_JOBMON_COUNTRY_ALIASES`), applies to new loads. VZ payment for Aug–Nov is still missing until a reload. HU has no FPY1 jobs and DE has neither XI nor FPY1 jobs, so those stages are n/a.
+- **Item 8 input:** `8110*` jobs run for PL (13,000 in 2 weeks) and TR (2,180), unmapped. About 6,875 `FKKBIX_MA` jobs in Nov have an empty country in `ZBC_JOBMON`, so their cost is not attributed to any market.

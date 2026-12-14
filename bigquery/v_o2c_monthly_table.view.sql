@@ -10,6 +10,13 @@
 --     rating/billing do not exist for SD (n/a), they are not "missing".
 --   * total_complete_seconds: Total only when is_complete; use it for ranking.
 --   * total_seconds is kept (sum of the stages that exist) for compatibility.
+--   * na_stages: stages that do not exist for a flow/country (investigated on DP1
+--     2026-12-14), so they are neither missing nor part of the completeness check:
+--       - brim rating: only CT, CY, GR, PL, TR run the 8105* rating jobs; every other
+--         BRIM market (BD, ES, HK, MY, PH, PK, PT, SG, TW) has none.
+--       - brim CT: only rating jobs carry the CT code; the other stages are not
+--         visible under CT (ASSUMPTION: TRNC runs on the TR jobs, not verified).
+--       - sd HU: no FPY1 payment jobs.  sd DE: no XI ob_system and no FPY1 jobs.
 -- Keep the region lists in sync with _REGION_FAN_OUT in o2c_e2e_perf_monitor.py.
 WITH latest AS (
   SELECT * EXCEPT(rn) FROM (
@@ -38,6 +45,17 @@ flow_rows AS (
     MAX(IF(stage_code='payment',   avg_seconds, NULL))              AS payment_seconds
   FROM latest WHERE flow IN ('brim','sd')
   GROUP BY month, country, sid, flow
+),
+na AS (
+  SELECT * FROM UNNEST([
+    STRUCT('brim' AS flow, 'BD' AS country, 'rating' AS stage), ('brim','ES','rating'),
+    ('brim','HK','rating'), ('brim','MY','rating'), ('brim','PH','rating'),
+    ('brim','PK','rating'), ('brim','PT','rating'), ('brim','SG','rating'),
+    ('brim','TW','rating'),
+    ('brim','CT','billing'), ('brim','CT','invoicing'), ('brim','CT','printing'), ('brim','CT','payment'),
+    ('sd','HU','payment'),
+    ('sd','DE','xi'), ('sd','DE','payment')
+  ])
 ),
 joined AS (
   SELECT
@@ -70,17 +88,21 @@ SELECT
   + COALESCE(j.payment_seconds,    0)
   ) AS total_seconds,
   m.missing_stages,
+  ARRAY_TO_STRING(x.na_list, ',') AS na_stages,
   (m.missing_stages = '') AS is_complete,
   IF(m.missing_stages = '',
      COALESCE(j.xi_seconds, 0) + COALESCE(j.rating_seconds, 0) + COALESCE(j.billing_seconds, 0)
      + COALESCE(j.invoicing_seconds, 0) + COALESCE(j.printing_seconds, 0) + COALESCE(j.payment_seconds, 0),
      NULL) AS total_complete_seconds
 FROM joined j,
+UNNEST([STRUCT(
+  ARRAY(SELECT n.stage FROM na n WHERE n.flow = j.flow AND n.country = j.country ORDER BY n.stage) AS na_list
+)]) AS x,
 UNNEST([STRUCT(ARRAY_TO_STRING(ARRAY_CONCAT(
-  IF(j.xi_seconds        IS NULL, ['xi'],        []),
-  IF(j.flow = 'brim' AND j.rating_seconds  IS NULL, ['rating'],  []),
-  IF(j.flow = 'brim' AND j.billing_seconds IS NULL, ['billing'], []),
-  IF(j.invoicing_seconds IS NULL, ['invoicing'], []),
-  IF(j.printing_seconds  IS NULL, ['printing'],  []),
-  IF(j.payment_seconds   IS NULL, ['payment'],   [])
+  IF(j.xi_seconds        IS NULL AND 'xi'        NOT IN UNNEST(x.na_list), ['xi'],        []),
+  IF(j.flow = 'brim' AND j.rating_seconds  IS NULL AND 'rating'  NOT IN UNNEST(x.na_list), ['rating'],  []),
+  IF(j.flow = 'brim' AND j.billing_seconds IS NULL AND 'billing' NOT IN UNNEST(x.na_list), ['billing'], []),
+  IF(j.invoicing_seconds IS NULL AND 'invoicing' NOT IN UNNEST(x.na_list), ['invoicing'], []),
+  IF(j.printing_seconds  IS NULL AND 'printing'  NOT IN UNNEST(x.na_list), ['printing'],  []),
+  IF(j.payment_seconds   IS NULL AND 'payment'   NOT IN UNNEST(x.na_list), ['payment'],   [])
 ), ',') AS missing_stages)]) AS m
