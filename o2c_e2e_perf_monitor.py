@@ -6,7 +6,7 @@ import argparse
 import logging
 from logging.handlers import TimedRotatingFileHandler
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from hdbcli import dbapi
 from hdbcli.dbapi import Error, ProgrammingError
 import json
@@ -610,6 +610,215 @@ def collect_rows(cursor, writer, sid, month_date, load_id, only="all"):
     logging.info("collect_rows complete.")
 
 
+# --- Window sampling (XI + BRIM rating) ---
+# SXMSPMAST keeps only ~4 days and the 8105* jobs in TBTCO ~2 weeks, so XI and
+# rating cannot be queried for a full month afterwards. Instead two fixed
+# 2-hour windows (peak hours for LATAM and APAC, agreed 2026-12-14) are loaded
+# on two days a week and stored as raw sums in o2c_window_samples.
+SAMPLE_WINDOWS = (
+    ("00-02", "000000", "020000"),
+    ("10-12", "100000", "120000"),
+)
+
+
+def fetch_xi_window_sums(cursor, day_date, start_hms, end_hms):
+    """XI message count and total processing seconds per ob_system in one window.
+
+    Only SUM and COUNT are used (no MEDIAN) to keep the load on HANA low.
+    """
+    day = day_date.strftime('%Y%m%d')
+    sql = f"""
+        SELECT
+            i.ob_system,
+            COUNT(*) AS message_count,
+            SUM(
+                nano100_BETWEEN(
+                    TO_TIMESTAMP(TO_NVARCHAR(h.INITTIMEST, '00000000000000.0000000'), 'YYYYMMDDHH24MISS.FF7'),
+                    TO_TIMESTAMP(TO_NVARCHAR(h.EXETIMEST, '00000000000000.0000000'), 'YYYYMMDDHH24MISS.FF7')
+                ) / 10000000.0
+            ) AS total_seconds
+        FROM SXMSPMAST h
+        LEFT JOIN SXMSPEMAS i ON h.MSGGUID = i.MSGGUID
+        WHERE
+            h.EXETIMEST >= '{day}{start_hms}'
+            AND h.EXETIMEST < '{day}{end_hms}'
+            AND h.MSGSTATE = '003'
+            AND (
+                i.ob_system LIKE '%_ORDERS_%'
+                OR i.ob_system LIKE '%_SO_%'
+            )
+        GROUP BY i.ob_system
+    """
+    try:
+        cursor.execute(sql)
+        return cursor.fetchall()
+    except (Error, ProgrammingError) as e:
+        logging.exception('Error fetching XI window sums: %s', e)
+        raise HanaQueryError('Error fetching XI window sums') from e
+
+
+def aggregate_xi_sums_per_country(rows):
+    """rows: (ob_system, message_count, total_seconds) -> {country: {'message_count', 'total_seconds'}}.
+
+    Regional ob_systems are copied to every member country (decision 2026-12-14,
+    OPEN_ITEMS #3 option c). Rows with no count or no seconds are skipped.
+    """
+    out = {}
+    for ob_system, message_count, total_seconds in rows:
+        if not message_count or message_count <= 0 or total_seconds is None:
+            continue
+        for country in derive_countries_from_ob_system(ob_system):
+            bucket = out.setdefault(country, {"message_count": 0, "total_seconds": 0.0})
+            bucket["message_count"] += int(message_count)
+            bucket["total_seconds"] += float(total_seconds)
+    return out
+
+
+def fetch_rating_window_runtime(cursor, day_date, start_hms, end_hms):
+    """Total runtime (s) of 8105* rating jobs per country that started in the window."""
+    day = day_date.strftime('%Y%m%d')
+    sql = f"""
+        SELECT
+            substring(t.jobname, 13, 2) AS country,
+            SUM(seconds_between(
+                to_timestamp(CONCAT(t.strtdate, t.strttime), 'YYYYMMDDHH24MISS'),
+                to_timestamp(CONCAT(t.enddate, t.endtime), 'YYYYMMDDHH24MISS')
+            )) AS runtime
+        FROM tbtco t
+        WHERE t.jobname LIKE '8105%'
+          AND t.strtdate = '{day}'
+          AND t.strttime >= '{start_hms}'
+          AND t.strttime < '{end_hms}'
+        GROUP BY substring(t.jobname, 13, 2)
+    """
+    try:
+        cursor.execute(sql)
+        return cursor.fetchall()
+    except (Error, ProgrammingError) as e:
+        logging.exception('Error fetching rating window runtime: %s', e)
+        raise HanaQueryError('Error fetching rating window runtime') from e
+
+
+def collect_window_samples(cursor, writer, sid, day_date, load_id):
+    """Fetch XI and rating sums for every sample window and add them to the writer."""
+    if not cursor:
+        raise HanaQueryError("No database cursor available.")
+    for window, start_hms, end_hms in SAMPLE_WINDOWS:
+        xi_raw = fetch_xi_window_sums(cursor, day_date, start_hms, end_hms)
+        xi = aggregate_xi_sums_per_country(xi_raw)
+        logging.info("Window %s %s: %d XI ob_system rows, %d countries",
+                     day_date.isoformat(), window, len(xi_raw), len(xi))
+        for country, agg in xi.items():
+            writer.add_sample(
+                sample_date=day_date, window=window, country=country, sid=sid,
+                flow="xi", stage_code="xi_avg",
+                runtime_seconds=agg["total_seconds"],
+                message_count=agg["message_count"], load_id=load_id,
+            )
+        rating_rows = fetch_rating_window_runtime(cursor, day_date, start_hms, end_hms)
+        logging.info("Window %s %s: %d rating rows", day_date.isoformat(), window, len(rating_rows))
+        for country, runtime in rating_rows:
+            if runtime is None or runtime <= 0:
+                logging.warning("Invalid rating runtime country=%s: %s", country, runtime)
+                continue
+            writer.add_sample(
+                sample_date=day_date, window=window, country=country or "UNKNOWN",
+                sid=sid, flow="brim", stage_code="rating",
+                runtime_seconds=runtime,
+                message_count=xi.get(country, {}).get("message_count"),
+                load_id=load_id,
+            )
+
+
+class SampleWriter:
+    """Buffers rows for a streaming insert into o2c_window_samples."""
+
+    def __init__(self, client, project_id, dataset_id):
+        self._client = client
+        self._table_id = f"{project_id}.{dataset_id}.o2c_window_samples"
+        self._rows = []
+
+    def add_sample(self, *, sample_date, window, country, sid, flow, stage_code,
+                   runtime_seconds, message_count, load_id):
+        self._rows.append({
+            "sample_date": sample_date.isoformat(),
+            "window": window,
+            "country": country,
+            "sid": sid,
+            "flow": flow,
+            "stage_code": stage_code,
+            "runtime_seconds": float(runtime_seconds),
+            "message_count": int(message_count) if message_count is not None else None,
+            "load_id": load_id,
+            "load_ts": datetime.now(timezone.utc).isoformat(),
+        })
+
+    def flush(self):
+        if not self._rows:
+            raise RuntimeError("No window samples collected; nothing to insert.")
+        errors = self._client.insert_rows_json(self._table_id, self._rows)
+        if errors:
+            logging.error("BigQuery insert errors: %s", errors)
+            raise RuntimeError(f"BigQuery insert failed: {errors}")
+        logging.info("Inserted %d rows into %s", len(self._rows), self._table_id)
+        self._rows.clear()
+
+
+class _DryRunSampleWriter:
+    def __init__(self):
+        self._count = 0
+
+    def add_sample(self, **kw):
+        self._count += 1
+        print("[DRY-RUN] INSERT o2c_window_samples VALUES(" +
+              ", ".join(f"{k}={v}" for k, v in kw.items()) + ")")
+
+    def flush(self):
+        print(f"[DRY-RUN] flush() called: {self._count} sample rows would be inserted")
+        if self._count == 0:
+            raise RuntimeError("No window samples collected; nothing to insert.")
+
+
+def resolve_sample_day(arg):
+    """YYYYMMDD string -> date; None -> yesterday."""
+    if arg is None:
+        return date.today() - timedelta(days=1)
+    if len(arg) != 8 or not arg.isdigit():
+        raise ValueError(f"day must be a YYYYMMDD string, got: {arg!r}")
+    return date(int(arg[:4]), int(arg[4:6]), int(arg[6:]))
+
+
+def main_samples(config, dry_run=False, day_arg=None):
+    """Load the XI/rating window samples of one day."""
+    sid = config["HANA_DB_cred"]["SID"]
+    day_date = resolve_sample_day(day_arg)
+    load_id = uuid.uuid4().hex
+    if dry_run:
+        print("[DRY-RUN] BigQuery client NOT initialized.")
+        writer = _DryRunSampleWriter()
+    else:
+        bq_cfg = config["bigquery"]
+        cred_path = pathlib.Path(__file__).parent.resolve() / bq_cfg["credentials_file"]
+        creds = service_account.Credentials.from_service_account_file(str(cred_path))
+        client = bigquery.Client(project=bq_cfg["project_id"], credentials=creds)
+        writer = SampleWriter(client, bq_cfg["project_id"], bq_cfg["dataset_id"])
+
+    logging.info("Window sampling started (dry_run=%s, day=%s, load_id=%s).",
+                 dry_run, day_date.isoformat(), load_id)
+    conn, cursor = connect_db(config)
+    if not conn or not cursor:
+        raise RuntimeError("Failed to establish HANA DB connection")
+    try:
+        collect_window_samples(cursor, writer, sid, day_date, load_id)
+        writer.flush()
+        logging.info("Done. load_id=%s", load_id)
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            logging.exception("Failed to close HANA DB connection cleanly.")
+
+
 def main(config, dry_run=False, only="all", month_arg=None):
     """Run once: fetch from HANA, write to BigQuery (or stdout in dry-run)."""
     writer = setup_bigquery(config, dry_run=dry_run)
@@ -657,7 +866,19 @@ if __name__ == "__main__":
         default=None,
         help="Override target month (YYYYMM). Defaults to previous calendar month.",
     )
+    parser.add_argument(
+        "--samples",
+        action="store_true",
+        help="Load the XI/rating window samples of one day (see SAMPLE_WINDOWS) instead of the monthly run.",
+    )
+    parser.add_argument(
+        "--day",
+        default=None,
+        help="Day for --samples (YYYYMMDD). Defaults to yesterday.",
+    )
     args = parser.parse_args()
+    if args.day and not (len(args.day) == 8 and args.day.isdigit()):
+        parser.error("--day must be an 8-digit YYYYMMDD string (e.g. 20261209)")
     if args.month and not (len(args.month) == 6 and args.month.isdigit()):
         parser.error("--month must be a 6-digit YYYYMM string (e.g. 202602)")
 
@@ -667,7 +888,10 @@ if __name__ == "__main__":
             config["LogFile"]["path"]
             + f"/o2c_e2e_{config['HANA_DB_cred']['SID']}.log"
         )
-        main(config, dry_run=args.dry_run, only=args.only, month_arg=args.month)
+        if args.samples:
+            main_samples(config, dry_run=args.dry_run, day_arg=args.day)
+        else:
+            main(config, dry_run=args.dry_run, only=args.only, month_arg=args.month)
     except Exception:
         logging.exception("Failed to run the O2C BigQuery loader.")
         raise

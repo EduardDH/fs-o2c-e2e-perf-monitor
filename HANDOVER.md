@@ -83,6 +83,13 @@ Dashboard showed SD payments of 18.6 s for PY (others 0.01-0.4 s). Investigated 
 
 - OPEN_ITEMS #1: `b1129ae` reverted locally on `main` (`6101714`). Loader and tests are identical to `feat/bigquery-migration`; 29 tests pass. Not pushed. Server md5 not compared yet (SSH key not loaded). Local md5: `663c78deb457ec625c673b1964311f1b`.
 
+## Window sampling for XI and rating (2026-12-14)
+
+- New mode `python3 o2c_e2e_perf_monitor.py --samples [--day YYYYMMDD] [--dry-run]` loads raw sums for two windows (EXETIMEST 00:00–02:00 and 10:00–12:00, the LATAM and APAC peaks) into `o2c_window_samples` (DDL: `bigquery/o2c_window_samples.sql`, not created yet).
+- Planned cron: `0 3 * * 4,0` (Thursday and Sunday, loads yesterday = Wednesday / Saturday).
+- Dry-run on DP1 for 2026-12-12: 84 sample rows. Observation: `GLOVO_ES_ORDERS` (212 s/message) and `GLOVO_PT_ORDERS` (54 s/message) are far above all others (about 3 s/message), probably queue waiting in INIT→EXE. Review before they enter the Total.
+- Not deployed. The monthly run is unchanged and still uses the single-day sample.
+
 ## Not done yet
 
 All open work is tracked in [OPEN_ITEMS.md](OPEN_ITEMS.md):
