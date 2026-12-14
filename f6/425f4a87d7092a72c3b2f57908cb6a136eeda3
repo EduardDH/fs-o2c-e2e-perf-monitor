@@ -1,0 +1,26 @@
+tests/test_o2c_e2e_perf_monitor.py
+  s_dd8d166a97339b::t_a98410419e501f 225,254-255,371-450
+o2c_e2e_perf_monitor.py
+  s_dd8d166a97339b::t_7fff5d81faf3a6 402-418,421-426,429-432,435-460,462-466,468,470-472,474,479
+  s_dd8d166a97339b::t_2bbefdbc0a8cb6 341-349,364,366-371,377,387-388,392-393,395,397
+HANDOVER.md
+  s_dd8d166a97339b::t_802e3964914491 9,25
+OPEN_ITEMS.md
+  s_dd8d166a97339b::t_7239e098031b57 107-112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "f6425f4a87d7092a72c3b2f57908cb6a136eeda3",
+  "prompts": {},
+  "sessions": {
+    "s_dd8d166a97339b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "31662e65-c33e-4bf6-b089-77e315b888e1",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  }
+}
