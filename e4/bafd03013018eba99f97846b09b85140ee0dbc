@@ -1,0 +1,24 @@
+OPEN_ITEMS.md
+  s_1ecf631765f121::t_634ced7b3e3eef 53,74,172,184,219-230
+  s_1ecf631765f121::t_e62d8f5e2493ba 231
+HANDOVER.md
+  s_1ecf631765f121::t_0fac30d6e49067 9,18-21
+README.md
+  s_1ecf631765f121::t_4cdfa8eea9139d 3,49
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "e4bafd03013018eba99f97846b09b85140ee0dbc",
+  "prompts": {},
+  "sessions": {
+    "s_1ecf631765f121": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5bcb2ceb-fd4f-411c-94eb-1b8993e72b1d",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  }
+}
