@@ -35,7 +35,7 @@ Looker Studio dashboard "O2C E2E Performance Monitor" shows no data after July 2
 
 ## Architecture (verified)
 
-- Loader: `o2с_e2e_perf_monitor.py` (note: Cyrillic "с" in the filename). Reads DP1 HANA, streams rows into BigQuery `dh-fs-sap-development-8865.o2c_e2e_perf.o2c_metric_snapshots`.
+- Loader: `o2c_e2e_perf_monitor.py`. Reads DP1 HANA, streams rows into BigQuery `dh-fs-sap-development-8865.o2c_e2e_perf.o2c_metric_snapshots`.
 - Views `v_o2c_monthly_table` and `v_o2c_historical` (latest row per month/country/sid/flow/stage by `load_ts`) feed the dashboard. Views were checked and are fine.
 - Runs on `dlhs6055ai.dlh.msgcloud.de` as user `dlhadm` (not the local username), dir `/datafs/home/dlhadm/fs-o2c-e2e-perf-monitor`.
 - Cron: `0 7 2 * *`, python3.11, log `log/o2c_e2e_<timestamp>.log` plus `log/o2c_e2e_DP1.log`. Each run loads the previous month.
