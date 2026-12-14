@@ -1,6 +1,6 @@
 # O2C E2E Performance Monitor: current state and handover
 
-Last updated: 2026-12-11
+Last updated: 2026-12-14
 
 ## Issue
 
@@ -34,6 +34,22 @@ Looker Studio dashboard "O2C E2E Performance Monitor" shows no data after July 2
   - No NULL, zero or negative values in avg_seconds / order_count.
   - `v_o2c_monthly_table` returns brim and sd for every month 2026-05 to 2026-11 (it has no xi rows; check that this is by design).
   - A dry-run for 202608 on the server with the new code gave 195 rows, exit 0, no privilege errors.
+
+## Payment metric fix (2026-12-14)
+
+Dashboard showed SD payments of 18.6 s for PY (others 0.01-0.4 s). Investigated on DP1 (`ZBC_JOBMON`, tcode `FPY1`, Nov 2026).
+
+- Country parsing from the job name is correct (`PAYP<date><CC><suffix>`, PY is real).
+- Cause: runtime was `SUM(avgdur*jobcount)`. Payment jobs run as 10-50 parallel jobs per run, so this overstated elapsed time by the parallelism for every country. PY also runs payments as continuous polling (about 287 runs/day x 20 jobs = 27.65M job-seconds).
+- Polling countries (>5000 runs/month): PY, CL, UY, DO, GT, HN, NI. A per-order payment time is not meaningful for them. Batch countries have 1-120 runs/month.
+- Fix (commit `b1129ae`, pushed directly to `main`, no PR): for `FPY1` use `SUM(maxdur)` per run; countries with more than 1000 `FPY1` runs in the month (`PAYMENT_POLLING_MIN_RUNS`) get NULL runtime and no payment row. Other tcodes unchanged. Applies to both BRIM and SD flows. SQL validated on DP1 for Nov; 30 tests pass.
+- Effect on Nov values: PH 2.70M -> 67.6k s, SG 1.92M -> 96k s, AR 317k -> 16k s runtime; PY/CL/UY/DO/GT/HN/NI get no row.
+
+### Not done yet (payment fix)
+
+- Deploy `o2с_e2e_perf_monitor.py` to the server (not deployed; server still has the old logic).
+- Delete old `payment` rows for the 7 polling countries in `o2c_metric_snapshots` for 2026-08..2026-11. The views take the latest row per key, so a reload alone will not remove the old PY 18.6.
+- Reload 202608..202611 with `--month` (all payment values for batch countries change).
 
 ## Not done yet
 
