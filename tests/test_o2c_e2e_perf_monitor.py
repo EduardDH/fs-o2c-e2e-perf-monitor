@@ -274,23 +274,3 @@ def test_collect_rows_failure_does_not_flush():
     with pytest.raises(o2c.HanaQueryError):
         o2c.collect_rows(_FailingCursor(), Writer(), "DP1", date(2026, 11, 1), "x")
     assert not Writer.flushed
-
-
-class _CapturingCursor:
-    def __init__(self):
-        self.sql = None
-
-    def execute(self, sql):
-        self.sql = sql
-
-    def fetchall(self):
-        return []
-
-
-def test_jobmon_runtime_sql_handles_parallel_and_polling_payment_jobs():
-    cur = _CapturingCursor()
-    o2c.fetch_jobmon_runtime(cur, ["FPY1", "ZSD_VF06"], date(2026, 11, 1))
-    sql = " ".join(cur.sql.split())
-    assert "THEN SUM(maxdur)" in sql
-    assert f"COUNT(*) > {o2c.PAYMENT_POLLING_MIN_RUNS} THEN NULL" in sql
-    assert "ELSE SUM(avgdur * jobcount)" in sql

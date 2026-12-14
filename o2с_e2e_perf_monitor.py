@@ -293,23 +293,8 @@ def fetch_brim_rating_jobs_runtime(cursor, day_date):
         raise HanaQueryError('Error fetching BRIM rating jobs runtime') from e
 
 
-# FPY1 (payment) jobs run as N parallel jobs per run, so summing job durations
-# (avgdur * jobcount) overstates elapsed time by a factor of N. For FPY1 we use
-# the slowest job of each run (maxdur) as the run's elapsed time instead.
-# Countries that run payments as continuous polling (thousands of runs per month,
-# e.g. PY/CL/UY/DO every ~5 min) have no meaningful per-order payment time, so
-# their runtime is returned as NULL and the row is skipped by _write_flow_rows.
-PAYMENT_TCODE = "FPY1"
-PAYMENT_POLLING_MIN_RUNS = 1000
-
-
 def fetch_jobmon_runtime(cursor, tcodes, month_date):
-    """zbc_jobmon runtime per (country, TCODE) for the target month.
-
-    Runtime is SUM(avgdur * jobcount), except for FPY1 where it is
-    SUM(maxdur) per run (parallel jobs) and NULL for polling countries
-    (more than PAYMENT_POLLING_MIN_RUNS runs in the month).
-    """
+    """zbc_jobmon runtime per (country, TCODE) for the target month."""
     if not tcodes:
         return []
     month_str = month_date.strftime('%Y%m')
@@ -318,12 +303,7 @@ def fetch_jobmon_runtime(cursor, tcodes, month_date):
         SELECT
             country,
             TCODE,
-            CASE
-                WHEN TCODE = '{PAYMENT_TCODE}'
-                     AND COUNT(*) > {PAYMENT_POLLING_MIN_RUNS} THEN NULL
-                WHEN TCODE = '{PAYMENT_TCODE}' THEN SUM(maxdur)
-                ELSE SUM(avgdur * jobcount)
-            END AS runtime
+            SUM(avgdur * jobcount) AS runtime
         FROM zbc_jobmon
         WHERE
           LEFT(startts, 6) = '{month_str}'
