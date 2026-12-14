@@ -1,0 +1,29 @@
+o2c_e2e_perf_monitor.py
+  s_bdeda46dca4df6::t_3da082168c55f2 713,725,741,745
+bigquery/o2c_window_samples.sql
+  s_bdeda46dca4df6::t_3da082168c55f2 6
+  s_bdeda46dca4df6::t_872d76b4c8808c 2
+tests/test_o2c_e2e_perf_monitor.py
+  s_bdeda46dca4df6::t_3da082168c55f2 324
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "9a39dd345083ed10d00c60cd47752f0238533657",
+  "prompts": {},
+  "humans": {
+    "h_68aa7c6eef36a2": {
+      "author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_bdeda46dca4df6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d53e5d93-f015-4767-8fb1-a57ae7b0cdf4",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  }
+}
