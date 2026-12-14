@@ -1,0 +1,206 @@
+# Open items and gaps
+
+Work list for the O2C E2E Performance Monitor. It was created from the business review on 2026-12-14.
+
+- **Goal of every item:** one cross-market baseline, **processing seconds per order** with all parallel jobs added up (see [README.md](README.md#metric-definition-baseline-principle)).
+- **How to work it:** go top-down. Update `Status` when an item starts or finishes. Record the result (commit, validation) in the item, and record the state in [HANDOVER.md](HANDOVER.md).
+- **Status values:** `open`, `in progress`, `blocked (reason)`, `done (date, commit)`.
+- **Priority:**
+  - **P1:** the dashboard shows wrong or misleading numbers.
+  - **P2:** the baseline is not comparable across markets.
+  - **P3:** dashboard usability and operations.
+
+Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
+
+---
+
+## P1: wrong or misleading numbers
+
+### 1. Revert FPY1 elapsed-time change (`b1129ae`)
+- **Status:** in progress (reverted locally on `main` as `6101714`, 29 tests pass, loader code identical to `feat/bigquery-migration`; not pushed; server md5 check pending, needs `ssh-add`)
+- **Problem:**
+  - `b1129ae` (only on `main`) changed FPY1 runtime to `SUM(maxdur)` (elapsed time) and set it to NULL for polling countries (more than 1000 runs per month).
+  - Elapsed time depends on how many jobs run in parallel, so a market with 40 jobs looks faster than one with 10. That breaks the baseline principle.
+  - The NULL also hides the real cost of polling designs (PY 18.6 s/order).
+- **Fix:**
+  - Revert `b1129ae`, so FPY1 uses `SUM(avgdur*jobcount)` like the other tcodes. Remove `PAYMENT_TCODE` / `PAYMENT_POLLING_MIN_RUNS` and the related tests.
+  - Keep the README note that polling countries (PY, CL, UY, DO, GT, HN, NI) run payments as polling.
+  - Merge to `feat/bigquery-migration` (default branch) by PR.
+- **Data:**
+  - Nothing to delete or reload. The change was never deployed, so BigQuery already holds `SUM(avgdur*jobcount)` values.
+  - Do **not** deploy `b1129ae`.
+- **Done when:** the revert is merged, tests pass, and the server file md5 still matches the reverted code.
+
+### 2. XI and Rating are sampled from one day, not the month
+- **Status:** open
+- **Problem:**
+  - `xi_day = date.today() - 1` (L565) is used for XI (L566) and rating (L588).
+  - The cron runs on the 2nd, so "month M" gets the traffic of day 1 of month M+1.
+  - The Aug–Nov 2026 backfill (run 2026-12-08) holds **Dec 7** values for all four months.
+  - Cause: `SXMSPMAST` and rating `TBTCO` rows are kept only for a short time, so a full month can't be queried afterwards.
+- **Fix:**
+  - Add a daily mode (for example `--daily [YYYYMMDD]`) that loads XI and rating for one day into a new daily table (for example `o2c_daily_snapshots`, with runtime seconds and order/message count per country and stage).
+  - Add a daily cron (for example `15 6 * * *`).
+  - Build the monthly XI and rating values from the daily table as Σ seconds ÷ Σ orders, in the view or in the monthly run.
+  - Until full months exist: mark XI and rating as "sample" in the dashboard, or exclude them from Total and the trend.
+- **Data:** check how long `SXMSPMAST` and `8105*` rows in `TBTCO` are kept on DP1. That tells you how far back a daily backfill can go.
+- **Done when:** the daily load has run for a full month, and the monthly XI and rating values come from at least 28 days.
+
+### 3. Regional XI copied to every member country
+- **Status:** open (decided 2026-12-14: option (c))
+- **Problem:**
+  - `_REGION_FAN_OUT` (L81-86) gives every country in a region the full regional XI average and message count. LATAM covers 15 countries; CLM covers KH, MM and LA.
+  - The dashboard shows identical XI values (1.04 for all LATAM, 0.59 for KH and LA).
+  - Message counts are duplicated, and rating per message uses the regional denominator.
+- **Fix options:**
+  - (a) Find a country field in the message (payload, sender party or receiver interface) and split by it.
+  - (b) Report the region as one row (`LATAM`, `CLM`) and spread it in the view by each country's order share.
+  - (c) Accept the copied values and mark them as regional in the dashboard.
+- **Decision (user, 2026-12-14):** option (c). Keep `_REGION_FAN_OUT` as it is, and mark the copied values as regional.
+- **Fix:**
+  - **Loader:** no change to the copy logic.
+  - **View or Looker:** add a field `xi_scope` with `country` or `region:LATAM` / `region:CLM`, derived from the country lists in `_REGION_FAN_OUT`. Prefer the view (item 15) over a Looker calculated field, so the list is versioned in one place.
+  - **Dashboard:**
+    - Mark XI cells of regional countries (for example "1.04 ᴿ" or a different colour).
+    - Add a footnote: "LATAM / CLM: regional XI value, the same for all member countries".
+  - **Don't add XI message counts across countries:** they are copied for regional countries. Any total must count each region once.
+  - **Rating per regional message count:** resolved by item 6 (rating per order), not here.
+- **Done when:** regional XI values are visibly marked in the table and the trend, and no dashboard total adds up the copied message counts.
+
+### 4. Total treats missing data as 0
+- **Status:** open
+- **Problem:**
+  - The Total adds only the non-null stages. A market with missing data looks cheaper; for example, DE sd shows 3.0 with no XI and no payment.
+  - "n/a" (the stage does not exist for the flow) and "no data" (expected but missing) are not distinguished.
+- **Fix:**
+  - Define the expected stages per flow:
+    - brim: `xi`, `rating`, `billing`, `invoicing`, `printing`, `payment`
+    - sd: `xi`, `invoicing`, `printing`, `payment`
+  - In the view, add `is_complete` per month/country/flow and a list of missing stages.
+  - In the dashboard, show the Total only when `is_complete`, or show it as "incomplete". Show n/a as "–" and missing data as "no data".
+- **Done when:** incomplete rows are visibly marked, and the ranking by Total uses complete rows only.
+
+---
+
+## P2: baseline not comparable across markets
+
+### 5. Express XI per order, not per message
+- **Status:** open (depends on 2)
+- **Problem:**
+  - `xi_avg` is average seconds per message. If a market sends several messages per order, its order-creation cost per order is understated.
+  - It is also a different unit from the job stages.
+- **Fix:**
+  - XI seconds per order = Σ (avg time × message count) ÷ orders. Use the same order count as the other stages of the flow.
+  - Store `runtime_seconds` = total XI seconds on the XI rows (currently NULL, L575).
+  - Keep the median as information, not in the Total.
+- **Note:** `INIT→EXE` includes waiting in the queue, not only processing. Accept this as an approximation, and document it in the README.
+
+### 6. Express Rating per order, not per XI message
+- **Status:** open (depends on 2 and 3)
+- **Problem:** rating runtime is divided by the XI message count (L598-606). That denominator is regional for LATAM and CLM, and not an order count.
+- **Fix:** divide by the same order count as the other BRIM stages, using the monthly sum from the daily table (item 2).
+
+### 7. One order definition for SD and BRIM
+- **Status:** open (decided 2026-12-14: definition below agreed by the user)
+- **Problem:**
+  - **SD** counts `COUNT(DISTINCT BSTNK)` per company code, then adds them up per country (L368-388). A PO number used in two company codes of one country is counted twice.
+  - **BRIM** counts distinct `(BUKRS, ZZ_PO_NUMBER, BILLDOCNO)` (L415-419), so an order with several billing documents counts several times. This lowers BRIM's per-order value.
+  - The BRIM table is chosen from a suffix formula only (L406-409), with no date filter. A shifted suffix would silently give another month.
+- **Decision (user, 2026-12-14):**
+  - **Definition:** order count = **unique customer orders invoiced in the month**, for both flows.
+  - **BRIM:** count distinct `ZZ_PO_NUMBER` per country, with a date filter on the posting or billing date. Check that the table really covers the month (min/max date).
+  - **SD:** count distinct `BSTNK` per country, not per company code.
+- **Fix steps:**
+  1. **BRIM, find the date column:** list the columns of `/1FE/0GC004IT<NN>` and `/1FE/0RB004IT<NN>` on DP1 (`TABLE_COLUMNS`) and pick the posting or billing date field. Confirm the choice with the user if it is unclear.
+  2. **BRIM SQL:**
+     - Change `fetch_invoiced_order_count_per_country` (L398-436) to `COUNT(DISTINCT ZZ_PO_NUMBER)` per `LAND1`, over the union of both tables, with the date filter `[month start, next month start)`.
+     - A PO that appears in both GC and RB counts once, so take the distinct over the union, not per table.
+  3. **BRIM month check:**
+     - Before counting, query min/max of the date field per table.
+     - If the table doesn't overlap the target month, raise `HanaQueryError` (fail loudly).
+     - If the table holds only part of the month, also check the tables for the previous and next suffix, because the month may span two tables.
+  4. **SD SQL:**
+     - Change `fetch_sd_invoiced_order_count_per_country` (L341-395) to count distinct `BSTNK` per country, with all company codes of the country in one query (`k.BUKRS IN (...)`).
+     - **Memory risk:** the query was split per company code because the single query hit the HANA statement memory limit. Per-country queries may still be too large for big countries (AR, PH).
+     - **Fallback:** split by date range (for example per week). Distinct counts can't be added across weeks, so instead collect the distinct `BSTNK` values per week, or pre-aggregate with `GROUP BY BSTNK` per week into a temporary table, then count. Test on Nov 2026 on DP1 first.
+  5. **Tests:** update the unit tests for both functions.
+  6. **Validate:** compare old and new counts per country for 202611 with `--dry-run`. Also check TR brim (52.6M) and AR sd (23.7M) against known order volumes. Expect BRIM counts to drop.
+  7. **Reload:** after the user confirms, reload 202604–202611. All `avg_seconds` values of both flows change, because the order count is the denominator of every stage.
+
+### 8. Stage coverage: unmapped jobs
+- **Status:** open
+- **Problem:**
+  - Only the tcodes `FKKBIX_MA`, `FKKINV_MA`, `FPCOPARA`, `FPY1`, `ZSD_VF06`, `ZSD_VF31F` and the `8105*` jobs are counted.
+  - Market-specific logic in other jobs (custom Z-jobs, output, posting, clearing) is invisible, so such a market looks cheaper.
+- **Fix:**
+  - Move the mappings (tcode or job-name pattern → flow and stage) into a config or mapping table instead of code (`_BRIM_INVOICING_TCODE_TO_STAGE`, `_SD_TCODE_TO_STAGE`).
+  - Add a coverage KPI: **unmapped O2C job-seconds per country** compared with mapped job-seconds, from `ZBC_JOBMON` / `TBTCO`.
+  - Review the top unmapped jobs with O2C/BRIM experts and add them to stages.
+- **Done when:** coverage is shown per country, and countries below an agreed threshold (for example 90%) are marked.
+
+### 9. Fixed overhead distorts small and new markets
+- **Status:** open (enhancement)
+- **Problem:** every job run has a fixed overhead, so low-volume markets look expensive per order (DE sd: 8,455 orders). This affects the new-market use case directly.
+- **Fix:**
+  - Show order volume next to seconds per order, and compare markets within volume bands.
+  - Optional: split cost into fixed (per run) and variable (seconds per order) by regression of runtime against orders over runs or days. Use the variable part as the main comparison KPI for new markets.
+
+### 10. XI excludes failed and retried messages
+- **Status:** open (enhancement)
+- **Problem:** only `MSGSTATE = '003'` counts (L246). Errors and retries also use system time and are a performance signal.
+- **Fix:** add an error rate per country (failed ÷ total messages) as a separate KPI. Decide whether to include the processing time of messages that were reprocessed.
+
+### 11. XI ob_systems with `_ORDERS_` map to UNKNOWN
+- **Status:** open
+- **Problem:** the SQL selects `%_ORDERS_%` (L248), but `derive_countries_from_ob_system` parses only `_SO_` and `GLOVO_` (L106-111). Those messages land in country `UNKNOWN`.
+- **Fix:** list the `_ORDERS_` ob_systems on DP1 and add parsing rules or a mapping. Add a test.
+
+---
+
+## P3: dashboard and operations
+
+### 12. Dashboard redesign for the baseline
+- **Status:** open (depends on 1–7)
+- **Changes:**
+  - Name the unit: "processing seconds per order (all parallel jobs)".
+  - Add a baseline per flow (median across markets). Show each market as an index against it (100 = baseline), with amber/red thresholds.
+  - Show a stacked bar per market by stage instead of only the Total.
+  - Add a new-market view: seconds per order and order volume over the months since go-live, against the baseline.
+  - Trend: add a legend, one panel per flow or the top N markets, and start only with months that have real monthly XI and rating data (item 2).
+  - Use one shared date control for the table and the trend.
+  - Show small values readably (ms, or seconds per 1,000 orders).
+  - Add a coverage column (item 8) and a completeness marker (item 4).
+
+### 13. Looker "No data" for the Jan–Dec range
+- **Status:** open (from the earlier handover)
+- **Check:** the Looker data source field mapping and cached schema against `v_o2c_monthly_table`, and the date range and controls. Jan–Mar 2026 have no data (the first month loaded is 2026-04).
+
+### 14. `v_o2c_monthly_table` has no XI rows
+- **Status:** open
+- **Check:** whether this is by design (XI joined per country into the flow rows, as the screenshot suggests) or a gap. Document the view logic.
+
+### 15. BigQuery schema and view SQL not in the repo
+- **Status:** open
+- **Fix:** export the DDL of `o2c_metric_snapshots`, `v_o2c_monthly_table` and `v_o2c_historical` (and the new daily table, item 2) into `bigquery/` in the repo. View changes for items 4, 5 and 12 should then be versioned.
+
+### 16. Alert when a run fails or loads no rows
+- **Status:** open
+- **Problem:** the Sep–Nov 2026 failures went unnoticed for 4 months. The non-zero exit code is visible only in cron.
+- **Fix:** cron wrapper or mail on non-zero exit, and/or a scheduled BigQuery check ("no `load_id` for the previous month by the 3rd").
+
+### 17. New monthly `/1FE/` tables need grants
+- **Status:** open
+- **Problem:** `DATADOG_MONI` has object-level grants. Each new monthly `/1FE/0GC004IT<NN>` / `/1FE/0RB004IT<NN>` table may need a new grant, otherwise the monthly run fails.
+- **Fix:** ask Basis for a schema-level or role-based grant, or for a monthly grant step. At minimum, check the grant before the 2nd of each month.
+
+### 18. December 2026 run
+- **Status:** open
+- **Check:** after the cron run on 2027-01-02 07:00, check `log/` on the server and the rows for 202612 in BigQuery.
+
+### 19. Repo hygiene
+- **Status:** open
+- **Changes:**
+  - Rename the loader to a Latin `o2c_e2e_perf_monitor.py`. The Cyrillic "с" breaks shell completion and grep, and differs from the server name.
+  - Make `main` and `feat/bigquery-migration` consistent, then delete the stale branches (`docs/handover-update`, `fix/*`).
+  - Remove `tests/*` from `.gitignore`.
+  - Set logging to INFO (L33).
