@@ -6,7 +6,7 @@ Last updated: 2026-12-14 (end of second session)
 
 1. Read [README.md](README.md), especially "Metric definition (baseline principle)".
 2. Check the SD reload below (is VZ payment present for Aug–Nov in `v_o2c_monthly_table`?).
-3. Continue [OPEN_ITEMS.md](OPEN_ITEMS.md). Open P1/P2 items: #3 and #4 Looker part, #5, #6, #7 (code done, reload pending user confirmation), #8–#10. Operations: #13, #16–#18.
+3. Continue [OPEN_ITEMS.md](OPEN_ITEMS.md). Open P1/P2 items: #5, #6, #7 (code done, reload pending user confirmation), #8–#10. Dashboard: item 20 (BTP page is live, replaces Looker; remaining list there) and #12 gaps. Operations: #16–#18.
 4. Workflow (user decision 2026-12-14): `main` is the default branch. Commit and push directly to `main`, no PRs. Run the tests and a `--dry-run` first. Update the item's `Status` in OPEN_ITEMS.md and add the result to this file.
 5. Business decisions taken on 2026-12-14:
    - **#3:** keep the copied regional XI values and mark them as regional.
@@ -14,6 +14,10 @@ Last updated: 2026-12-14 (end of second session)
    - **#2:** XI and rating come from two fixed windows (00:00–02:00 and 10:00–12:00) on Wednesday and Saturday.
    - If a new business decision comes up, prepare the options with data from DP1 and ask the user. Don't choose yourself.
 6. Ask before deploying, reloading BigQuery or deleting things. Never print credentials. DP1 may be queried read-only (user confirmed 2026-12-14).
+
+## Dashboard moved to BTP (2026-12-14)
+
+The Looker report is replaced by a page in the LATAM Billing Dashboard app: `https://latam-billing.cfapps.eu10.hana.ondemand.com/o2c-e2e-perf` (repo `fs-latam-billing-dashboard`, commit `2665194`, route `/o2c-e2e-perf`, API `/api/v1/o2c/monthly`). Same users as the LATAM dashboard, link only. Data: `v_o2c_monthly_table` through CF service `o2c-bq`. Remaining work: OPEN_ITEMS #20.
 
 ## State at the end of the session (2026-12-14)
 

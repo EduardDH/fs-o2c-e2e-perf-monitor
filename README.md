@@ -1,6 +1,6 @@
 # O2C End-to-End Performance Monitor
 
-A monthly loader that measures how much SAP processing time one order costs, per market (country) and per technology (SD or BRIM). It reads the DP1 HANA database and writes to BigQuery. The Looker Studio dashboard "O2C End-to-End Performance Monitor" reads from there.
+A monthly loader that measures how much SAP processing time one order costs, per market (country) and per technology (SD or BRIM). It reads the DP1 HANA database and writes to BigQuery. The dashboard page `/o2c-e2e-perf` on the LATAM Billing Dashboard BTP app reads from there (it replaces the Looker Studio report).
 
 - Open items and known gaps: [OPEN_ITEMS.md](OPEN_ITEMS.md)
 - Operational state, history and server access: [HANDOVER.md](HANDOVER.md)
@@ -46,7 +46,7 @@ DP1 HANA (schema SAPDAT)
 BigQuery dh-fs-sap-development-8865.o2c_e2e_perf.o2c_metric_snapshots   (append-only, one load_id per run)
    │  views v_o2c_monthly_table, v_o2c_historical  (latest row per month/country/sid/flow/stage by load_ts)
    ▼
-Looker Studio "O2C End-to-End Performance Monitor"
+BTP page /o2c-e2e-perf in the LATAM Billing Dashboard app (replaces the Looker Studio report, see OPEN_ITEMS #20)
 ```
 
 - **Snapshot row:** `month, country, sid, flow, stage_code, avg_seconds, order_count, runtime_seconds, load_id` (`load_ts` is set by BigQuery).

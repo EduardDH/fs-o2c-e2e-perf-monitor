@@ -50,7 +50,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **Done when:** the daily load has run for a full month, and the monthly XI and rating values come from at least 28 days.
 
 ### 3. Regional XI copied to every member country
-- **Status:** view part done (2026-12-14: `xi_scope` applied in the view). Remaining in Looker: mark regional XI cells and add the footnote
+- **Status:** view part done (2026-12-14: `xi_scope` applied in the view). Dashboard: done on the BTP page (2026-12-14, item 20): regional XI cells carry a ᴿ marker and the footnote explains it. Looker is no longer the target
 - **Problem:**
   - `_REGION_FAN_OUT` (L81-86) gives every country in a region the full regional XI average and message count. LATAM covers 15 countries; CLM covers KH, MM and LA.
   - The dashboard shows identical XI values (1.04 for all LATAM, 0.59 for KH and LA).
@@ -71,7 +71,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **Done when:** regional XI values are visibly marked in the table and the trend, and no dashboard total adds up the copied message counts.
 
 ### 4. Total treats missing data as 0
-- **Status:** done in BigQuery (2026-12-14: view `v_o2c_monthly_table` applied with `missing_stages`, `na_stages`, `is_complete`, `total_complete_seconds`). Remaining in Looker: rank by `total_complete_seconds`, show n/a as "–" and missing as "no data"
+- **Status:** done in BigQuery (2026-12-14: view `v_o2c_monthly_table` applied with `missing_stages`, `na_stages`, `is_complete`, `total_complete_seconds`). Dashboard: done on the BTP page (item 20): rank by `total_complete_seconds`, n/a as "–", incomplete rows greyed with "incomplete" as Total. Looker is no longer the target. (Original Looker remaining list: rank by `total_complete_seconds`, show n/a as "–" and missing as "no data"
 - **Problem:**
   - The Total adds only the non-null stages. A market with missing data looks cheaper; for example, DE sd shows 3.0 with no XI and no payment.
   - "n/a" (the stage does not exist for the flow) and "no data" (expected but missing) are not distinguished.
@@ -169,7 +169,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 ## P3: dashboard and operations
 
 ### 12. Dashboard redesign for the baseline
-- **Status:** data side done in the repo view file (2026-12-14, not yet applied to BigQuery): `*_display` text columns, `rank_complete`, `baseline_seconds`, `index_vs_baseline`, `total_per_1000_orders`, `volume_band`, `xi_sample_note`. Remaining: build the Looker layout (stacked bar, new-market view, trend legend, shared date control)
+- **Status:** replaced by the BTP page (item 20). Done there: stacked bar per market, index vs baseline with amber/red, rank, month selector, flow toggle, ᴿ marker. Still open there: new-market view, trend with legend, per-1,000-orders display, coverage column (item 8), sample label for XI/rating (`xi_sample_note` is only a tooltip). Data side (applied to BigQuery):  `*_display` text columns, `rank_complete`, `baseline_seconds`, `index_vs_baseline`, `total_per_1000_orders`, `volume_band`, `xi_sample_note`. Remaining: build the Looker layout (stacked bar, new-market view, trend legend, shared date control)
 - **Changes:**
   - Name the unit: "processing seconds per order (all parallel jobs)".
   - Add a baseline per flow (median across markets). Show each market as an index against it (100 = baseline), with amber/red thresholds.
@@ -181,7 +181,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
   - Add a coverage column (item 8) and a completeness marker (item 4).
 
 ### 13. Looker "No data" for the Jan–Dec range
-- **Status:** open (from the earlier handover)
+- **Status:** obsolete if Looker is retired (item 20). Keep open only until the user confirms the Looker report is switched off or kept as a fallback
 - **Check:** the Looker data source field mapping and cached schema against `v_o2c_monthly_table`, and the date range and controls. Jan–Mar 2026 have no data (the first month loaded is 2026-04).
 
 ### 14. `v_o2c_monthly_table` has no XI rows
@@ -215,6 +215,19 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
   - Set logging to INFO (L33).
 
 ---
+
+### 20. BTP page replaces Looker (proof of concept)
+- **Status:** done as PoC (2026-12-14, dashboard repo `fs-latam-billing-dashboard`, commit `2665194`): live at `https://latam-billing.cfapps.eu10.hana.ondemand.com/o2c-e2e-perf`, same users as the LATAM dashboard (`Viewer` scope, no separate auth), reachable by link only (no navigation entry), existing LATAM dashboard unchanged. Verified by the user from screenshots (BRIM 14 markets, SD 23 markets, Nov 2026).
+- **How it works:** the app reads `v_o2c_monthly_table` from BigQuery through CF user-provided service `o2c-bq` (service-account key of `fs-sap-license-measurement`, approved by the user; key only in the CF service, not in git). 30-minute cache, 200 MB bytes-billed cap per query. BTP egress to Google checked with a throwaway app (2026-12-14).
+- **Remaining:**
+  - **Key scope:** the key is wider than needed (license measurement). Replace it with a read-only account (`bigquery.dataViewer` on `o2c_e2e_perf`, `bigquery.jobUser`) via `cf update-user-provided-service o2c-bq`. No code change.
+  - **Access decision:** the page is open to everyone who has `Viewer`, and `sap_subaccount_everyone` grants it to all subaccount users. Confirm that is wanted for these numbers.
+  - **Dashboard gaps:** see item 12 (new-market view, trend, per-1,000 display, coverage column, sample label).
+  - **Findings to explain in the footnote or a note:** SD markets cluster at index 100 because 17 of 23 share one regional XI value (2.749 s, ᴿ), so their ranking is not meaningful until item 3 is resolved. PY payment is 18.6 s per order (polling design, a real finding, index 728).
+  - **History view:** only `v_o2c_monthly_table` is used. `v_o2c_historical` is not read yet.
+  - **Looker:** decide when to switch it off; then close item 13.
+  - **Dashboard repo docs:** add the page to its `docs/OPEN_ITEMS.md` and `CLAUDE.md` (not done yet).
+  - **Dependabot alert:** the push reported alert 48 on `fs-latam-billing-dashboard`; not looked at.
 
 ## Findings 2026-12-14 (view completeness check)
 
