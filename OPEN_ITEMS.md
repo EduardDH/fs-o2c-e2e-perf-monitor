@@ -43,7 +43,10 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
   - Add a daily cron (for example `15 6 * * *`).
   - Build the monthly XI and rating values from the daily table as Σ seconds ÷ Σ orders, in the view or in the monthly run.
   - Until full months exist: mark XI and rating as "sample" in the dashboard, or exclude them from Total and the trend.
-- **Data:** check how long `SXMSPMAST` and `8105*` rows in `TBTCO` are kept on DP1. That tells you how far back a daily backfill can go.
+- **Data (checked on DP1, 2026-12-14):**
+  - `SXMSPMAST` with `MSGSTATE='003'` exists only from 2026-12-11 (about 5–8M messages/day). Older rows are purged, apart from small leftovers, so a daily XI backfill reaches back about 4 days only.
+  - `TBTCO` jobs `8105*` start at 2026-11-29 (about 2 weeks).
+  - Consequence: a daily load must start as soon as possible. The first full month of XI/rating data will be January 2027 at the earliest if the daily cron starts in December.
 - **Done when:** the daily load has run for a full month, and the monthly XI and rating values come from at least 28 days.
 
 ### 3. Regional XI copied to every member country
