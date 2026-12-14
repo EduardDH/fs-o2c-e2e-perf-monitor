@@ -50,7 +50,7 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Done when:** the daily load has run for a full month, and the monthly XI and rating values come from at least 28 days.
 
 ### 3. Regional XI copied to every member country
-- **Status:** open (decided 2026-12-14: option (c))
+- **Status:** in progress (2026-12-14: view column `xi_scope` written in `bigquery/v_o2c_monthly_table.view.sql`, validated by query on Nov data, not applied to BigQuery. Remaining: apply the view, mark regional XI in the Looker table/trend, add the footnote)
 - **Problem:**
   - `_REGION_FAN_OUT` (L81-86) gives every country in a region the full regional XI average and message count. LATAM covers 15 countries; CLM covers KH, MM and LA.
   - The dashboard shows identical XI values (1.04 for all LATAM, 0.59 for KH and LA).
@@ -71,7 +71,7 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Done when:** regional XI values are visibly marked in the table and the trend, and no dashboard total adds up the copied message counts.
 
 ### 4. Total treats missing data as 0
-- **Status:** open
+- **Status:** in progress (2026-12-14: `missing_stages`, `is_complete`, `total_complete_seconds` in the proposed view, validated on Nov data, not applied. Remaining: apply the view, use `total_complete_seconds` for ranking in Looker, show n/a as "–" and missing as "no data". Open question: which BRIM countries really have no rating jobs)
 - **Problem:**
   - The Total adds only the non-null stages. A market with missing data looks cheaper; for example, DE sd shows 3.0 with no XI and no payment.
   - "n/a" (the stage does not exist for the flow) and "no data" (expected but missing) are not distinguished.
@@ -184,7 +184,7 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Check:** whether this is by design (XI joined per country into the flow rows, as the screenshot suggests) or a gap. Document the view logic.
 
 ### 15. BigQuery schema and view SQL not in the repo
-- **Status:** open
+- **Status:** in progress (2026-12-14: `bigquery/o2c_window_samples.sql` and both view definitions exported to `bigquery/`; still missing: `o2c_metric_snapshots` and `o2c_metric_names` DDL)
 - **Fix:** export the DDL of `o2c_metric_snapshots`, `v_o2c_monthly_table` and `v_o2c_historical` (and the new daily table, item 2) into `bigquery/` in the repo. View changes for items 4, 5 and 12 should then be versioned.
 
 ### 16. Alert when a run fails or loads no rows

@@ -91,6 +91,12 @@ Dashboard showed SD payments of 18.6 s for PY (others 0.01-0.4 s). Investigated 
 - Dry-run on DP1 for 2026-12-12: 84 sample rows. Observation: `GLOVO_ES_ORDERS` (212 s/message) and `GLOVO_PT_ORDERS` (54 s/message) are far above all others (about 3 s/message), probably queue waiting in INIT→EXE. Review before they enter the Total.
 - The monthly run is unchanged and still uses the single-day sample.
 
+## Views: proposed version (2026-12-14)
+
+- `bigquery/v_o2c_historical.view.sql` is the deployed definition (exported). `bigquery/v_o2c_monthly_table.view.sql` is the **proposed** new version, validated by query but **not applied**.
+- **Important:** the deployed `v_o2c_monthly_table` takes XI from `xi_median`. The sampling mode writes no median, so after the monthly run reads samples (PR #7), new months lose their XI in the Total until the new view (which uses `xi_avg`) is applied. Apply the view together with deploying PR #7.
+- Nov 2026 check with the new view: brim 4 of 14 rows complete (10 miss `rating`, loaded for 5 countries only); sd 21 of 23 complete (DE misses xi and payment, 2 miss payment).
+
 ## Not done yet
 
 All open work is tracked in [OPEN_ITEMS.md](OPEN_ITEMS.md):
