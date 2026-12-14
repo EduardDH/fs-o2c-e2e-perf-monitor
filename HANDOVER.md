@@ -1,6 +1,33 @@
 # O2C E2E Performance Monitor: current state and handover
 
-Last updated: 2026-12-11
+Last updated: 2026-12-14
+
+## Next session: start here
+
+1. Read [README.md](README.md), especially "Metric definition (baseline principle)".
+2. Work through [OPEN_ITEMS.md](OPEN_ITEMS.md) top-down, starting with **#1 (revert `b1129ae`)**.
+3. Per item: create a branch from `feat/bigquery-migration` (the default branch), fix it, run the tests and a `--dry-run` on the server, then open a PR. Update the item's `Status` in OPEN_ITEMS.md and add the result to this file.
+4. Business decisions taken on 2026-12-14:
+   - **#3:** keep the copied regional XI values and mark them as regional.
+   - **#7:** order count = unique customer orders invoiced in the month. BRIM uses distinct `ZZ_PO_NUMBER` per country with a date filter; SD uses distinct `BSTNK` per country.
+   - If a new business decision comes up, prepare the options with data from DP1 and ask the user. Don't choose yourself.
+5. Don't deploy or reload BigQuery without the user's confirmation. Never print credentials.
+
+## Decision 2026-12-14: metric principle
+
+- **Purpose of the dashboard:** compare markets (SD/BRIM, different business logic) against one baseline, for example to judge a new market's performance.
+- **Agreed metric:** **processing seconds per order = total job-seconds of all parallel jobs ÷ orders.**
+  - Elapsed time is not used: a market must not look faster because it runs 40 parallel jobs instead of 10.
+  - Polling designs keep their full cost.
+- **Consequence:** the payment fix `b1129ae` (below) contradicts this principle and is to be reverted (OPEN_ITEMS #1).
+- **Business review of the current logic, gaps found:**
+  - XI and rating are sampled from one day, and the Aug–Nov values are all from Dec 7.
+  - Regional XI is copied to every member country.
+  - The Total treats missing data as 0.
+  - XI and rating are per message, not per order.
+  - The order definitions differ between SD and BRIM.
+  - Stage coverage is incomplete.
+  - Details are in OPEN_ITEMS #2–#11.
 
 ## Issue
 
@@ -35,11 +62,41 @@ Looker Studio dashboard "O2C E2E Performance Monitor" shows no data after July 2
   - `v_o2c_monthly_table` returns brim and sd for every month 2026-05 to 2026-11 (it has no xi rows; check that this is by design).
   - A dry-run for 202608 on the server with the new code gave 195 rows, exit 0, no privilege errors.
 
+## Payment metric fix (2026-12-14)
+
+Dashboard showed SD payments of 18.6 s for PY (others 0.01-0.4 s). Investigated on DP1 (`ZBC_JOBMON`, tcode `FPY1`, Nov 2026).
+
+- Country parsing from the job name is correct (`PAYP<date><CC><suffix>`, PY is real).
+- Cause: runtime was `SUM(avgdur*jobcount)`. Payment jobs run as 10-50 parallel jobs per run, so this overstated elapsed time by the parallelism for every country. PY also runs payments as continuous polling (about 287 runs/day x 20 jobs = 27.65M job-seconds).
+- Polling countries (>5000 runs/month): PY, CL, UY, DO, GT, HN, NI. A per-order payment time is not meaningful for them. Batch countries have 1-120 runs/month.
+- Fix (commit `b1129ae`, pushed directly to `main`, no PR): for `FPY1` use `SUM(maxdur)` per run; countries with more than 1000 `FPY1` runs in the month (`PAYMENT_POLLING_MIN_RUNS`) get NULL runtime and no payment row. Other tcodes unchanged. Applies to both BRIM and SD flows. SQL validated on DP1 for Nov; 30 tests pass.
+- Effect on Nov values: PH 2.70M -> 67.6k s, SG 1.92M -> 96k s, AR 317k -> 16k s runtime; PY/CL/UY/DO/GT/HN/NI get no row.
+
+### Superseded (2026-12-14): do not deploy, revert
+
+- The same day, the user clarified the dashboard's purpose (see "Decision 2026-12-14" above). `SUM(maxdur)` is elapsed time and depends on parallelism, so it breaks the cross-market baseline. PY's 18.6 s/order is a real cost of its polling design.
+- **Action:** revert `b1129ae` (OPEN_ITEMS #1).
+- `b1129ae` is only on `main` (`origin/main` = `620606f`) and **not** on `feat/bigquery-migration`. It was never deployed: the server and BigQuery still have `SUM(avgdur*jobcount)`. So no BigQuery delete or reload is needed.
+- Checked on DP1 2026-12-14: `ZBC_JOBMON` has the columns `CLIENT, EXTRUNID, STARTTS, ENDTS, TCODE, COUNTRY, SMTP_ADDR, JOBCOUNT, MINDUR, MAXDUR, AVGDUR`. There is no items-processed column, so idle polling runs can't be separated out.
+
+## Progress 2026-12-14
+
+- OPEN_ITEMS #1: `b1129ae` reverted locally on `main` (`6101714`). Loader and tests are identical to `feat/bigquery-migration`; 29 tests pass. Not pushed. Server md5 not compared yet (SSH key not loaded). Local md5: `663c78deb457ec625c673b1964311f1b`.
+
 ## Not done yet
 
-- December data: the next cron run (2027-01-02 07:00) loads 202612. Confirm the run in `log/` and that rows appear.
-- The "No data" in the monthly table in Looker Studio for the Jan-Dec range. Not investigated. Data now exists in the views, so check the Looker Studio data source (field mapping and cached schema vs `v_o2c_monthly_table`), the date range control and the country/flow controls. Jan-Mar 2026 may simply have no data.
-- Consider an alert for runs with no insert (the loader now exits non-zero on HANA errors, so cron failures are visible in the exit code only).
+All open work is tracked in [OPEN_ITEMS.md](OPEN_ITEMS.md):
+
+- **Correctness:** #1–#4
+- **Baseline comparability:** #5–#11
+- **Dashboard:** #12–#14
+- **Operations:**
+  - #13 Looker "No data"
+  - #15 BigQuery DDL not in the repo
+  - #16 alert on failed runs
+  - #17 grants for new `/1FE/` tables
+  - #18 confirm the December run on 2027-01-02
+  - #19 repo hygiene
 
 ## Notes
 
