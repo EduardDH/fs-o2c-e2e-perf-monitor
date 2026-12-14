@@ -1,0 +1,21 @@
+HANDOVER.md
+  s_2fc294103c441c::t_0c7bf7febd7950 20
+OPEN_ITEMS.md
+  s_2fc294103c441c::t_758d98eb9e1f71 172,225-228,231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "9da4d795a21ed05de97585a49d7d963748324790",
+  "prompts": {},
+  "sessions": {
+    "s_2fc294103c441c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7ea003ad-7166-4163-ab9a-912c648e8320",
+        "model": "unknown"
+      },
+      "human_author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  }
+}
