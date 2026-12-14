@@ -154,7 +154,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
   - Optional: split cost into fixed (per run) and variable (seconds per order) by regression of runtime against orders over runs or days. Use the variable part as the main comparison KPI for new markets.
 
 ### 10. XI excludes failed and retried messages
-- **Status:** blocked (decision needed, 2026-12-14): in `SXMSPMAST` for Dec 10–14 `003` has 4–8M messages a day, other states (`017`, `021`, `023`, `014`, `001`) 50–110k a day. Their meaning (error, retry, other interface traffic) is not verified, so an error rate would be a guess. Needs the XI/Basis team to confirm which states are failures of order messages
+- **Status:** closed, negligible (2026-12-14): status texts verified in `SXMSMSTATT` (dictionary domain `SXMSPMSTAT`, table `SXMSMSTAT`): `003` Processed, `021` Canceled Manually, `017` Application Error - Manual Restart Possible, `014` System Error - Manual Restart Possible, `023` System Error - Restart Not Possible, `001` Scheduled. On 2026-12-13 order interfaces (`_SO_`/`_ORDERS_`) had 6,045,128 `003` and only 2 error messages (`014`: 1, `017`: 1); the other errors and all 86,875 `021` are on non-order interfaces. Error rate for orders about 0.00003%, no KPI needed. Revisit only if the error counts grow
 - **Problem:** only `MSGSTATE = '003'` counts (L246). Errors and retries also use system time and are a performance signal.
 - **Fix:** add an error rate per country (failed ÷ total messages) as a separate KPI. Decide whether to include the processing time of messages that were reprocessed.
 
@@ -241,3 +241,11 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - `ZBC_JOBMON` holds only 7 tcodes. The 6 mapped ones cover almost all job-seconds. The only unmapped one is `ZSD_INVOICE_TO_S3` (about 90k s in 11 countries), so coverage below 97% shows only for DE, KH, MM, NO, SE and a few more.
 - **Jobs without country:** about 7.6M job-seconds (roughly 10% of all `ZBC_JOBMON` time) have an empty country, so they are in no market's per-order figure. Needs a decision on how to attribute them (by job name, by variant, or by the order share).
 - `8110*` jobs (PL, TR) are outside `ZBC_JOBMON` and still unmapped.
+
+## Decisions 2026-12-14 (end of session)
+
+- **`--check` cron:** on hold, no crontab change (user).
+- **#5 / #6:** on hold (user asked for a detailed explanation, given in the session; the open question is the messages-per-order assumption).
+- **Looker:** the dashboard moves to `https://latam-billing.cfapps.eu10.hana.ondemand.com/o2c-e2e-perf` (user, 2026-12-14). Items 12 and 13 will be done there; BigQuery stays the source.
+- **#18:** stays open.
+- **Jobs without country (#8), Nov 2026, job-seconds:** `FPCOPARA` 5.9M, `FKKINV_MA` 1.06M, `FPY1` 0.43M, `FKKBIX_MA` 0.25M (the 6,875 jobs from the first finding are small in seconds). The run ID (`EXTRUNID`) carries the variant as its third word. Top variants without country: `VPTR00` 2.92M s (probably TR), `YTW002` 1.25M (TW), `VPGR0` 0.56M (GR), `YHK002` 0.53M (HK), `VPES` 0.28M (ES), `VP_PT` 0.24M (PT), `I_ICCY` 0.35M (CY, FKKINV_MA), `PSP_CZ` 0.16M (CZ, FKKBIX_MA), `PGOW*` (PH, FKKINV_MA, about 0.4M), `ACH01` (FPY1 payments). User checks the variants in the system to confirm the country; then attribute by variant (a mapping table) in the loader.
