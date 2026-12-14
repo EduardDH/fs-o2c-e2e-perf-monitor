@@ -1,0 +1,27 @@
+o2с_e2e_perf_monitor.py
+  s_d985f1f1c12bdb::t_53bd140bb965cd 296-298,300-302,304-305,307-312,321-326
+  s_d985f1f1c12bdb::t_d18d8290a3ff93 299,303
+tests/test_o2c_e2e_perf_monitor.py
+  s_d985f1f1c12bdb::t_f1dcad70b94683 277-296
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "b1129ae2c9141a8e467040966185f2acbd1c363f",
+  "prompts": {},
+  "humans": {
+    "h_68aa7c6eef36a2": {
+      "author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_d985f1f1c12bdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c2daae8b-ae2e-4c66-ac97-a7db3d0bab11",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  }
+}
