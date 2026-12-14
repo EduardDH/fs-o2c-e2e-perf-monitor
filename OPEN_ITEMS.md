@@ -32,7 +32,7 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Done when:** the revert is merged, tests pass, and the server file md5 still matches the reverted code.
 
 ### 2. XI and Rating are sampled from one day, not the month
-- **Status:** open
+- **Status:** in progress (decided 2026-12-14: two fixed windows 00:00–02:00 and 10:00–12:00, on Wednesday and Saturday, instead of a daily load, to keep HANA load low. Sampler code + DDL in the PR `feat/xi-rating-window-samples`, dry-run on DP1 OK. Still to do: create `o2c_window_samples` in BigQuery, cron `0 3 * * 4,0` with `--samples`, and make the monthly run/view read the samples (Σ seconds ÷ Σ messages))
 - **Problem:**
   - `xi_day = date.today() - 1` (L565) is used for XI (L566) and rating (L588).
   - The cron runs on the 2nd, so "month M" gets the traffic of day 1 of month M+1.

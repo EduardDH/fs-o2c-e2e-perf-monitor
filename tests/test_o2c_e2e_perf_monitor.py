@@ -273,3 +273,58 @@ def test_collect_rows_failure_does_not_flush():
     with pytest.raises(o2c.HanaQueryError):
         o2c.collect_rows(_FailingCursor(), Writer(), "DP1", date(2026, 11, 1), "x")
     assert not Writer.flushed
+
+
+def test_aggregate_xi_sums_per_country_sums_and_fans_out_region():
+    rows = [
+        ("BE_SO_PH_PRD", 100, 50.0),
+        ("BE_SO_PH_PRD", 50, 25.0),
+        ("BE_SO_CLM_PRD", 10, 5.0),
+        ("BE_SO_AT_PRD", 0, 1.0),
+        ("BE_SO_SG_PRD", 5, None),
+    ]
+    agg = o2c.aggregate_xi_sums_per_country(rows)
+    assert agg["PH"] == {"message_count": 150, "total_seconds": 75.0}
+    for c in o2c._REGION_FAN_OUT["CLM"]:
+        assert agg[c] == {"message_count": 10, "total_seconds": 5.0}
+    assert "AT" not in agg and "SG" not in agg
+
+
+def test_resolve_sample_day():
+    assert o2c.resolve_sample_day("20261209") == date(2026, 12, 9)
+    with pytest.raises(ValueError):
+        o2c.resolve_sample_day("2026-12-09")
+
+
+class _FakeCursor:
+    def __init__(self, xi_rows, rating_rows):
+        self._xi, self._rating, self._last = xi_rows, rating_rows, None
+        self.sql = []
+
+    def execute(self, sql):
+        self.sql.append(sql)
+        self._last = self._xi if "SXMSPMAST" in sql else self._rating
+
+    def fetchall(self):
+        return self._last
+
+
+class _ListWriter:
+    def __init__(self):
+        self.rows = []
+
+    def add_sample(self, **kw):
+        self.rows.append(kw)
+
+
+def test_collect_window_samples_writes_both_windows():
+    cur = _FakeCursor([("BE_SO_PH_PRD", 10, 20.0)], [("PH", 300.0), ("PH", None)])
+    w = _ListWriter()
+    o2c.collect_window_samples(cur, w, "DP1", date(2026, 12, 9), "lid")
+    assert {r["window"] for r in w.rows} == {"00-02", "10-12"}
+    xi = [r for r in w.rows if r["flow"] == "xi"]
+    rating = [r for r in w.rows if r["flow"] == "brim"]
+    assert len(xi) == 2 and len(rating) == 2
+    assert rating[0]["message_count"] == 10 and rating[0]["runtime_seconds"] == 300.0
+    assert any("'20261209000000'" in q for q in cur.sql)
+    assert any("'20261209120000'" in q for q in cur.sql)
