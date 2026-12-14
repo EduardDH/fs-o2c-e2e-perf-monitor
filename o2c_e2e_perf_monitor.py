@@ -720,60 +720,61 @@ def collect_rows(cursor, writer, sid, month_date, load_id, only="all", samples=N
         _collect_sd(cursor, writer, sid, month_date, load_id)
         return
 
-    # XI and BRIM rating. Preferred source: the window samples of the month
-    # (o2c_window_samples). Without samples (months before the sampler existed,
-    # dry-run) fall back to yesterday's full-day sample, as before.
-    if samples:
-        xi_per_country, rating_by_country = aggregate_window_samples(samples)
-        logging.info("XI/rating from %d window sample rows (%d XI countries, %d rating countries)",
-                     len(samples), len(xi_per_country), len(rating_by_country))
-        rating_items = [(c, rt, n) for c, (rt, n) in rating_by_country.items()]
-    else:
-        logging.warning("No window samples for %s; using single-day XI/rating sample.",
-                        month_date.isoformat())
-        xi_day = date.today() - timedelta(days=1)
-        xi_raw = fetch_xi_performance_metrics(cursor, xi_day)
-        logging.info("Fetched %d XI rows for day=%s", len(xi_raw), xi_day.isoformat())
-        xi_per_country = aggregate_xi_per_country(xi_raw)
-        rating_rows = fetch_brim_rating_jobs_runtime(cursor, xi_day)
-        logging.info("Fetched %d BRIM rating runtime rows for day=%s",
-                     len(rating_rows), xi_day.isoformat())
-        rating_items = []
-        for country, runtime in rating_rows:
-            country = country or "UNKNOWN"
-            if runtime is None or runtime <= 0:
-                logging.warning("Invalid rating runtime country=%s: %s", country, runtime)
+    if only != "jobs":
+        # XI and BRIM rating. Preferred source: the window samples of the month
+        # (o2c_window_samples). Without samples (months before the sampler existed,
+        # dry-run) fall back to yesterday's full-day sample, as before.
+        if samples:
+            xi_per_country, rating_by_country = aggregate_window_samples(samples)
+            logging.info("XI/rating from %d window sample rows (%d XI countries, %d rating countries)",
+                         len(samples), len(xi_per_country), len(rating_by_country))
+            rating_items = [(c, rt, n) for c, (rt, n) in rating_by_country.items()]
+        else:
+            logging.warning("No window samples for %s; using single-day XI/rating sample.",
+                            month_date.isoformat())
+            xi_day = date.today() - timedelta(days=1)
+            xi_raw = fetch_xi_performance_metrics(cursor, xi_day)
+            logging.info("Fetched %d XI rows for day=%s", len(xi_raw), xi_day.isoformat())
+            xi_per_country = aggregate_xi_per_country(xi_raw)
+            rating_rows = fetch_brim_rating_jobs_runtime(cursor, xi_day)
+            logging.info("Fetched %d BRIM rating runtime rows for day=%s",
+                         len(rating_rows), xi_day.isoformat())
+            rating_items = []
+            for country, runtime in rating_rows:
+                country = country or "UNKNOWN"
+                if runtime is None or runtime <= 0:
+                    logging.warning("Invalid rating runtime country=%s: %s", country, runtime)
+                    continue
+                rating_items.append((country, runtime,
+                                     xi_per_country.get(country, {}).get("message_count", 0)))
+
+        for country, agg in xi_per_country.items():
+            if agg["xi_avg_seconds"] is not None:
+                writer.add_row(
+                    month=month_date, country=country, sid=sid, flow="xi",
+                    stage_code="xi_avg", avg_seconds=agg["xi_avg_seconds"],
+                    order_count=agg["message_count"], runtime_seconds=None,
+                    load_id=load_id,
+                )
+            if agg["xi_median_seconds"] is not None:
+                writer.add_row(
+                    month=month_date, country=country, sid=sid, flow="xi",
+                    stage_code="xi_median", avg_seconds=agg["xi_median_seconds"],
+                    order_count=agg["message_count"], runtime_seconds=None,
+                    load_id=load_id,
+                )
+
+        # BRIM rating: country runtime / country XI message count.
+        for country, runtime, msg_count in rating_items:
+            if not msg_count or msg_count <= 0:
+                logging.warning("No XI msg count for country=%s; skip rating", country)
                 continue
-            rating_items.append((country, runtime,
-                                 xi_per_country.get(country, {}).get("message_count", 0)))
-
-    for country, agg in xi_per_country.items():
-        if agg["xi_avg_seconds"] is not None:
             writer.add_row(
-                month=month_date, country=country, sid=sid, flow="xi",
-                stage_code="xi_avg", avg_seconds=agg["xi_avg_seconds"],
-                order_count=agg["message_count"], runtime_seconds=None,
+                month=month_date, country=country, sid=sid, flow="brim",
+                stage_code="rating", avg_seconds=runtime / msg_count,
+                order_count=msg_count, runtime_seconds=runtime,
                 load_id=load_id,
             )
-        if agg["xi_median_seconds"] is not None:
-            writer.add_row(
-                month=month_date, country=country, sid=sid, flow="xi",
-                stage_code="xi_median", avg_seconds=agg["xi_median_seconds"],
-                order_count=agg["message_count"], runtime_seconds=None,
-                load_id=load_id,
-            )
-
-    # BRIM rating: country runtime / country XI message count.
-    for country, runtime, msg_count in rating_items:
-        if not msg_count or msg_count <= 0:
-            logging.warning("No XI msg count for country=%s; skip rating", country)
-            continue
-        writer.add_row(
-            month=month_date, country=country, sid=sid, flow="brim",
-            stage_code="rating", avg_seconds=runtime / msg_count,
-            order_count=msg_count, runtime_seconds=runtime,
-            load_id=load_id,
-        )
 
     # BRIM invoicing + SD: single jobmon query, split by tcode.
     all_tcodes = sorted(
@@ -1133,9 +1134,10 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--only",
-        choices=["all", "sd"],
+        choices=["all", "sd", "jobs"],
         default="all",
-        help="Limit collection to a specific section ('sd' = SD invoicing only).",
+        help="Limit collection to a specific section ('sd' = SD invoicing only, "
+             "'jobs' = job-based stages and coverage without XI and rating).",
     )
     parser.add_argument(
         "--month",

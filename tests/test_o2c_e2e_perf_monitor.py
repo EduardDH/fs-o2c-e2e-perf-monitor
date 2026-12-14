@@ -510,3 +510,17 @@ def test_check_grants_flags_missing_privilege_not_missing_table():
     problems = o2c.check_grants(cur, date(2026, 12, 1))
     assert problems == ["no SELECT privilege on /1FE/0GC004IT14"]
     assert o2c.check_grants(_GrantCursor({}), date(2026, 12, 1)) == []
+
+
+def test_collect_rows_only_jobs_skips_xi_and_rating(monkeypatch):
+    monkeypatch.setattr(o2c, "fetch_xi_performance_metrics",
+                        lambda *a, **k: pytest.fail("XI fetched in jobs mode"))
+    monkeypatch.setattr(o2c, "fetch_brim_rating_jobs_runtime",
+                        lambda *a, **k: pytest.fail("rating fetched in jobs mode"))
+    monkeypatch.setattr(o2c, "fetch_jobmon_runtime", lambda *a, **k: [])
+    monkeypatch.setattr(o2c, "fetch_invoiced_order_count_per_country", lambda *a, **k: [])
+    monkeypatch.setattr(o2c, "fetch_sd_invoiced_order_count_per_country", lambda *a, **k: [])
+    monkeypatch.setattr(o2c, "fetch_jobmon_coverage", lambda *a, **k: [("PH", 90.0, 10.0)])
+    w = _RecordingWriter()
+    o2c.collect_rows(object(), w, "DP1", date(2026, 11, 1), "lid", only="jobs", samples=[])
+    assert [r["stage_code"] for r in w.rows] == ["jobmon_coverage"]
