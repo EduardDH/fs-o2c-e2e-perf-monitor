@@ -529,7 +529,64 @@ def _collect_sd(cursor, writer, sid, month_date, load_id, runtime_rows=None):
     )
 
 
-def collect_rows(cursor, writer, sid, month_date, load_id, only="all"):
+def aggregate_window_samples(sample_rows):
+    """Combine window samples of one month into XI and rating figures per country.
+
+    sample_rows: dicts with country, flow, runtime_seconds, message_count.
+    Returns (xi, rating):
+      xi:     country -> {'message_count', 'xi_avg_seconds', 'xi_median_seconds'}
+              with xi_avg_seconds = sum(seconds) / sum(messages) over all samples.
+      rating: country -> (runtime_seconds, message_count), summed over the
+              samples that have a positive XI message count.
+    """
+    xi_acc, rating_acc = {}, {}
+    for r in sample_rows:
+        n = r.get("message_count")
+        sec = r.get("runtime_seconds")
+        if not n or n <= 0 or sec is None:
+            continue
+        target = xi_acc if r["flow"] == "xi" else rating_acc if r["flow"] == "brim" else None
+        if target is None:
+            continue
+        b = target.setdefault(r["country"], [0.0, 0])
+        b[0] += float(sec)
+        b[1] += int(n)
+    xi = {
+        c: {"message_count": n, "xi_avg_seconds": sec / n, "xi_median_seconds": None}
+        for c, (sec, n) in xi_acc.items()
+    }
+    rating = {c: (sec, n) for c, (sec, n) in rating_acc.items()}
+    return xi, rating
+
+
+def fetch_month_samples(config, month_date, sid):
+    """Read the window samples of ``month_date`` from BigQuery (list of dicts)."""
+    bq_cfg = config["bigquery"]
+    cred_path = pathlib.Path(__file__).parent.resolve() / bq_cfg["credentials_file"]
+    creds = service_account.Credentials.from_service_account_file(str(cred_path))
+    client = bigquery.Client(project=bq_cfg["project_id"], credentials=creds)
+    table = f"{bq_cfg['project_id']}.{bq_cfg['dataset_id']}.o2c_window_samples"
+    job = client.query(
+        f"""
+        SELECT country, flow, stage_code, runtime_seconds, message_count, sample_date, sample_window
+        FROM `{table}`
+        WHERE sid = @sid AND sample_date >= @start AND sample_date < @end
+          AND load_id IN (
+            SELECT ARRAY_AGG(load_id ORDER BY load_ts DESC LIMIT 1)[OFFSET(0)]
+            FROM `{table}`
+            WHERE sid = @sid AND sample_date >= @start AND sample_date < @end
+            GROUP BY sample_date, sample_window)
+        """,
+        job_config=bigquery.QueryJobConfig(query_parameters=[
+            bigquery.ScalarQueryParameter("sid", "STRING", sid),
+            bigquery.ScalarQueryParameter("start", "DATE", month_date),
+            bigquery.ScalarQueryParameter("end", "DATE", _first_of_next_month(month_date)),
+        ]),
+    )
+    return [dict(r) for r in job.result()]
+
+
+def collect_rows(cursor, writer, sid, month_date, load_id, only="all", samples=None):
     """Fetch metrics from HANA and append rows to the writer."""
     if not cursor:
         raise HanaQueryError("No database cursor available.")
@@ -539,13 +596,32 @@ def collect_rows(cursor, writer, sid, month_date, load_id, only="all"):
         _collect_sd(cursor, writer, sid, month_date, load_id)
         return
 
-    # XI block: per-ob_system rows -> per-country weighted aggregates.
-    # SXMSPMAST retention is short, so we sample yesterday and treat the
-    # values as representative for ``month_date``.
-    xi_day = date.today() - timedelta(days=1)
-    xi_raw = fetch_xi_performance_metrics(cursor, xi_day)
-    logging.info("Fetched %d XI rows for day=%s", len(xi_raw), xi_day.isoformat())
-    xi_per_country = aggregate_xi_per_country(xi_raw)
+    # XI and BRIM rating. Preferred source: the window samples of the month
+    # (o2c_window_samples). Without samples (months before the sampler existed,
+    # dry-run) fall back to yesterday's full-day sample, as before.
+    if samples:
+        xi_per_country, rating_by_country = aggregate_window_samples(samples)
+        logging.info("XI/rating from %d window sample rows (%d XI countries, %d rating countries)",
+                     len(samples), len(xi_per_country), len(rating_by_country))
+        rating_items = [(c, rt, n) for c, (rt, n) in rating_by_country.items()]
+    else:
+        logging.warning("No window samples for %s; using single-day XI/rating sample.",
+                        month_date.isoformat())
+        xi_day = date.today() - timedelta(days=1)
+        xi_raw = fetch_xi_performance_metrics(cursor, xi_day)
+        logging.info("Fetched %d XI rows for day=%s", len(xi_raw), xi_day.isoformat())
+        xi_per_country = aggregate_xi_per_country(xi_raw)
+        rating_rows = fetch_brim_rating_jobs_runtime(cursor, xi_day)
+        logging.info("Fetched %d BRIM rating runtime rows for day=%s",
+                     len(rating_rows), xi_day.isoformat())
+        rating_items = []
+        for country, runtime in rating_rows:
+            country = country or "UNKNOWN"
+            if runtime is None or runtime <= 0:
+                logging.warning("Invalid rating runtime country=%s: %s", country, runtime)
+                continue
+            rating_items.append((country, runtime,
+                                 xi_per_country.get(country, {}).get("message_count", 0)))
 
     for country, agg in xi_per_country.items():
         if agg["xi_avg_seconds"] is not None:
@@ -563,20 +639,9 @@ def collect_rows(cursor, writer, sid, month_date, load_id, only="all"):
                 load_id=load_id,
             )
 
-    # BRIM rating: per-country runtime / per-country XI message count.
-    # Sampled on the same day as XI so the numerator and denominator align.
-    rating_rows = fetch_brim_rating_jobs_runtime(cursor, xi_day)
-    logging.info(
-        "Fetched %d BRIM rating runtime rows for day=%s",
-        len(rating_rows), xi_day.isoformat(),
-    )
-    for country, runtime in rating_rows:
-        country = country or "UNKNOWN"
-        if runtime is None or runtime <= 0:
-            logging.warning("Invalid rating runtime country=%s: %s", country, runtime)
-            continue
-        msg_count = xi_per_country.get(country, {}).get("message_count", 0)
-        if msg_count <= 0:
+    # BRIM rating: country runtime / country XI message count.
+    for country, runtime, msg_count in rating_items:
+        if not msg_count or msg_count <= 0:
             logging.warning("No XI msg count for country=%s; skip rating", country)
             continue
         writer.add_row(
@@ -836,7 +901,8 @@ def main(config, dry_run=False, only="all", month_arg=None):
         raise RuntimeError("Failed to establish HANA DB connection")
 
     try:
-        collect_rows(cursor, writer, sid, month_date, load_id, only=only)
+        samples = None if dry_run else fetch_month_samples(config, month_date, sid)
+        collect_rows(cursor, writer, sid, month_date, load_id, only=only, samples=samples)
         writer.flush()
         logging.info("Done. load_id=%s", load_id)
     finally:
