@@ -30,7 +30,7 @@ def setup_logging(path_log):
     """Sets up rotating file logging."""
     logger = logging.getLogger()
     # Use INFO for production as DEBUG can be very noisy.
-    logger.setLevel(logging.DEBUG)
+    logger.setLevel(logging.INFO)
     handler = TimedRotatingFileHandler(path_log, when='midnight', interval=1, backupCount=5)
     handler.setFormatter(logging.Formatter(
         '%(asctime)s.%(msecs)03d %(levelname)s %(module)s - %(funcName)s: %(message)s',
