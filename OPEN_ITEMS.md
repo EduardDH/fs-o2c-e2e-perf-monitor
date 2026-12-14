@@ -151,7 +151,8 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 - **Fix:** add an error rate per country (failed ÷ total messages) as a separate KPI. Decide whether to include the processing time of messages that were reprocessed.
 
 ### 11. XI ob_systems with `_ORDERS_` map to UNKNOWN
-- **Status:** open
+- **Status:** done (2026-12-14, no code change needed)
+- **Result (DP1, Nov–Dec 2026):** the only `_ORDERS_` ob_systems are `GLOVO_ES_ORDERS_PRD`, `GLOVO_PL_ORDERS_PRD`, `GLOVO_PT_ORDERS_PRD`. The `GLOVO_` rule already parses them to ES/PL/PT (test exists), and no `_ORDERS_` ob_system lacks `_SO_`/`GLOVO_`. Nothing maps to UNKNOWN. Side finding: `DHSF_SO_WWC_PRD` (16 msgs) parses to country `WWC`, which is not a real country.
 - **Problem:** the SQL selects `%_ORDERS_%` (L248), but `derive_countries_from_ob_system` parses only `_SO_` and `GLOVO_` (L106-111). Those messages land in country `UNKNOWN`.
 - **Fix:** list the `_ORDERS_` ob_systems on DP1 and add parsing rules or a mapping. Add a test.
 
