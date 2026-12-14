@@ -1,6 +1,6 @@
 # O2C E2E Performance Monitor: current state and handover
 
-Last updated: 2026-12-14 (end of session)
+Last updated: 2026-12-14 (end of second session)
 
 ## Next session: start here
 
@@ -22,7 +22,9 @@ Last updated: 2026-12-14 (end of session)
 - **Cron:** `0 7 2 * *` monthly run, and `0 3 * * 4,0 ... --samples` (Thursday/Sunday, loads Wednesday/Saturday).
 - **BigQuery:** new table `o2c_window_samples` (84 rows for 2026-12-12). `v_o2c_monthly_table` replaced with the new view (xi_scope, missing_stages, na_stages, is_complete, total_complete_seconds); old definition in `bigquery/previous/`.
 - **SD reload (pending at the time of writing):** the user approved reloading Aug–Nov to fix VZ payment (payment jobs are logged as `VE`). Plan: `--only sd --month 2026MM` for 202608–202611, so XI and rating stay untouched. A dry-run for 202611 was started on the server and had not reported yet; the real reload had **not** been run. Verify before repeating.
-- **Item 7 (2026-12-14, later in the session):** loader changed to the agreed order definition (BRIM distinct `ZZ_PO_NUMBER` per country with `BILLCRDATE` filter; SD distinct `BSTNK` per country). Tested on DP1 for 202611, details in OPEN_ITEMS #7. **Not deployed to the server, no BigQuery reload yet.** Deploy and reload of 202604–202611 (all stages change) need the user's go-ahead; the SD-only reload of Aug–Nov for VZ can be merged into that one reload.
+- **Item 7 (2026-12-14, later in the session):** loader changed to the agreed order definition (BRIM distinct `ZZ_PO_NUMBER` per country with `BILLCRDATE` filter; SD distinct `BSTNK` per country). Tested on DP1 for 202611, details in OPEN_ITEMS #7. **Deployed (server md5 `ebf6d73af8674ad57f19724ba04d2512`, commit `a443b50`) and reloaded** for 202604–202611 with `--only jobs` (new mode: BRIM and SD stages plus coverage, no XI/rating). This also fixed VZ payment for Aug–Nov. Old files: `o2c_e2e_perf_monitor.py.bak_pre_order_def` on the server.
+- **Also done this session:** view `v_o2c_monthly_table` has dashboard columns (`*_display`, `rank_complete`, `index_vs_baseline`, `volume_band`, `xi_sample_note`, `coverage_flag`), applied in BigQuery; coverage KPI (flow `coverage`) in the loader; `--check` mode (load and grant check, #16/#17); DDL of all tables in `bigquery/`. Looker table was switched to the new fields by the user.
+- **Open for the user:** (1) add the `--check` cron entry on the server and choose the alert channel (suggested `30 8 3 * *`, output to log, non-zero exit); (2) #10 needs the meaning of the `MSGSTATE` values; (3) #5/#6 need an agreed messages-per-order assumption (samples have no order count per window); (4) 7.6M job-seconds (10%) in `ZBC_JOBMON` have no country (#8); (5) Looker layout (#12, #13), trend legend, date control.
 - **Not done:** Looker changes (regional marker and footnote, `total_complete_seconds` ranking, n/a as "–", sample label for XI/rating, dashboard redesign #12), item 7 and the per-order XI/rating (#5, #6).
 
 ## Decision 2026-12-14: metric principle

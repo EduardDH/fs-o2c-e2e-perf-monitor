@@ -26,12 +26,14 @@ The dashboard compares the system performance of markets against one baseline, f
 |---|---|---|---|
 | xi | `xi_avg`, `xi_median` | `SXMSPMAST` + `SXMSPEMAS` (INIT→EXE of successful messages) | XI message count |
 | brim | `rating` | `TBTCO` jobs `8105*` (country = `substring(jobname,13,2)`) | XI message count |
-| brim | `billing` | `ZBC_JOBMON` tcode `FKKBIX_MA` | `/1FE/0GC004IT<NN>` + `/1FE/0RB004IT<NN>` |
+| brim | `billing` | `ZBC_JOBMON` tcode `FKKBIX_MA` | `/1FE/0GC004IT<NN>` + `/1FE/0RB004IT<NN>`, distinct `ZZ_PO_NUMBER` per country, filtered on `BILLCRDATE` |
 | brim | `invoicing` | `ZBC_JOBMON` tcode `FKKINV_MA` | same |
 | brim | `printing` | `ZBC_JOBMON` tcode `FPCOPARA` | same |
 | brim / sd | `payment` | `ZBC_JOBMON` tcode `FPY1` | flow order count |
-| sd | `invoicing` | `ZBC_JOBMON` tcode `ZSD_VF06` | `VBRK`/`VBRP`/`VBAK`, distinct `BSTNK` per company code |
+| sd | `invoicing` | `ZBC_JOBMON` tcode `ZSD_VF06` | `VBRK`/`VBRP`/`VBAK`, distinct `BSTNK` per country (all company codes of the country together) |
 | sd | `printing` | `ZBC_JOBMON` tcode `ZSD_VF31F` | same |
+
+**Order definition (both flows):** unique customer orders invoiced in the month, per country. A PO or order number used in several company codes or billing documents counts once. The loader fails if the BRIM monthly tables do not cover the month.
 
 The `ZBC_JOBMON` columns are `CLIENT, EXTRUNID, STARTTS, ENDTS, TCODE, COUNTRY, SMTP_ADDR, JOBCOUNT, MINDUR, MAXDUR, AVGDUR`. The table has no "items processed" column. Runtime per run = `AVGDUR * JOBCOUNT`.
 

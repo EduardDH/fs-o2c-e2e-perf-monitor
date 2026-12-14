@@ -104,7 +104,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **Fix:** divide by the same order count as the other BRIM stages, using the monthly sum from the daily table (item 2).
 
 ### 7. One order definition for SD and BRIM
-- **Status:** code done, reload pending (2026-12-14): loader and tests changed (38 tests pass), validated on DP1 for 202611. Remaining: user confirms the reload of 202604–202611 (all `avg_seconds` change), then the README gets the new order definition. Result below.
+- **Status:** done (2026-12-14, `a443b50`): loader deployed (server md5 `ebf6d73af8674ad57f19724ba04d2512`), BRIM and SD stages for 202604–202611 reloaded with `--only jobs` (XI and rating untouched). Nov 2026: all 37 market rows complete, VZ payment now present. Result of the validation below
 - **Result (DP1, 202611, new counts):**
   - BRIM date field: `BILLCRDATE` (billing creation date, never empty). Each monthly table holds exactly one month (GC13 Nov 02–26, RB45 Nov 01–30). The loader reads the formula table and its neighbours only when their `BILLCRDATE` range overlaps the month, and raises `HanaQueryError` if the GC or RB formula table does not cover the month.
   - BRIM orders: TR 22.3M (was 52.6M), TW 14.0M, PK 12.1M, PH 11.9M, GR 9.8M, MY 8.7M, ES 6.6M, HK 4.4M, PL 4.3M, BD 3.0M, SG 2.9M, CY 1.2M, PT 0.8M, Z1 0.4M. Runtime 44 s.
@@ -203,7 +203,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **Fix:** ask Basis for a schema-level or role-based grant, or for a monthly grant step. At minimum, check the grant before the 2nd of each month.
 
 ### 18. December 2026 run
-- **Status:** open (note: the run on 2027-01-02 is the first to read window samples; December will have only the sample days loaded by then, so XI/rating are thin. Also check the Thursday/Sunday sample runs in `log/o2c_samples_*.log`)
+- **Status:** open (also add the `--check` cron entry, see 16) (note: the run on 2027-01-02 is the first to read window samples; December will have only the sample days loaded by then, so XI/rating are thin. Also check the Thursday/Sunday sample runs in `log/o2c_samples_*.log`)
 - **Check:** after the cron run on 2027-01-02 07:00, check `log/` on the server and the rows for 202612 in BigQuery.
 
 ### 19. Repo hygiene
