@@ -1,9 +1,9 @@
 -- Raw XI / BRIM-rating samples from fixed 2-hour windows (see SAMPLE_WINDOWS in
--- o2c_e2e_perf_monitor.py). One row per sample_date, window, country, flow, stage.
+-- o2c_e2e_perf_monitor.py). One row per sample_date, sample_window, country, flow, stage.
 -- Replace <project>.<dataset> before running. NOT yet created (needs approval).
 CREATE TABLE IF NOT EXISTS `<project>.<dataset>.o2c_window_samples` (
   sample_date     DATE      NOT NULL,
-  window          STRING    NOT NULL,  -- '00-02' or '10-12' (EXETIMEST hours)
+  sample_window   STRING    NOT NULL,  -- '00-02' or '10-12' (EXETIMEST hours)
   country         STRING    NOT NULL,
   sid             STRING    NOT NULL,
   flow            STRING    NOT NULL,  -- 'xi' or 'brim'

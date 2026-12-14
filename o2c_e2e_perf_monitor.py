@@ -710,7 +710,7 @@ def collect_window_samples(cursor, writer, sid, day_date, load_id):
                      day_date.isoformat(), window, len(xi_raw), len(xi))
         for country, agg in xi.items():
             writer.add_sample(
-                sample_date=day_date, window=window, country=country, sid=sid,
+                sample_date=day_date, sample_window=window, country=country, sid=sid,
                 flow="xi", stage_code="xi_avg",
                 runtime_seconds=agg["total_seconds"],
                 message_count=agg["message_count"], load_id=load_id,
@@ -722,7 +722,7 @@ def collect_window_samples(cursor, writer, sid, day_date, load_id):
                 logging.warning("Invalid rating runtime country=%s: %s", country, runtime)
                 continue
             writer.add_sample(
-                sample_date=day_date, window=window, country=country or "UNKNOWN",
+                sample_date=day_date, sample_window=window, country=country or "UNKNOWN",
                 sid=sid, flow="brim", stage_code="rating",
                 runtime_seconds=runtime,
                 message_count=xi.get(country, {}).get("message_count"),
@@ -738,11 +738,11 @@ class SampleWriter:
         self._table_id = f"{project_id}.{dataset_id}.o2c_window_samples"
         self._rows = []
 
-    def add_sample(self, *, sample_date, window, country, sid, flow, stage_code,
+    def add_sample(self, *, sample_date, sample_window, country, sid, flow, stage_code,
                    runtime_seconds, message_count, load_id):
         self._rows.append({
             "sample_date": sample_date.isoformat(),
-            "window": window,
+            "sample_window": sample_window,
             "country": country,
             "sid": sid,
             "flow": flow,
