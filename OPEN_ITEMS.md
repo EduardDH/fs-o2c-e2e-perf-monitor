@@ -17,7 +17,7 @@ Line references point to `o2с_e2e_perf_monitor.py` as of commit `620606f`.
 ## P1: wrong or misleading numbers
 
 ### 1. Revert FPY1 elapsed-time change (`b1129ae`)
-- **Status:** in progress (reverted locally on `main` as `6101714`, 29 tests pass, loader code identical to `feat/bigquery-migration`; not pushed; server md5 check pending, needs `ssh-add`)
+- **Status:** in progress (reverted on `main` as `6101714`, pushed; server md5 matches the reverted code, verified 2026-12-14; waiting for PR #2 merge)
 - **Problem:**
   - `b1129ae` (only on `main`) changed FPY1 runtime to `SUM(maxdur)` (elapsed time) and set it to NULL for polling countries (more than 1000 runs per month).
   - Elapsed time depends on how many jobs run in parallel, so a market with 40 jobs looks faster than one with 10. That breaks the baseline principle.
