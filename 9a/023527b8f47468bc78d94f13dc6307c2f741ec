@@ -1,0 +1,24 @@
+OPEN_ITEMS.md
+  s_2fc294103c441c::t_5bd00db8cfb172 154-155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "9a023527b8f47468bc78d94f13dc6307c2f741ec",
+  "prompts": {},
+  "humans": {
+    "h_68aa7c6eef36a2": {
+      "author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_2fc294103c441c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7ea003ad-7166-4163-ab9a-912c648e8320",
+        "model": "unknown"
+      },
+      "human_author": "Eduard <e.zaynullin@gmail.com>"
+    }
+  }
+}
