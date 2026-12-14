@@ -169,7 +169,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 ## P3: dashboard and operations
 
 ### 12. Dashboard redesign for the baseline
-- **Status:** open (depends on 1–7)
+- **Status:** data side done in the repo view file (2026-12-14, not yet applied to BigQuery): `*_display` text columns, `rank_complete`, `baseline_seconds`, `index_vs_baseline`, `total_per_1000_orders`, `volume_band`, `xi_sample_note`. Remaining: build the Looker layout (stacked bar, new-market view, trend legend, shared date control)
 - **Changes:**
   - Name the unit: "processing seconds per order (all parallel jobs)".
   - Add a baseline per flow (median across markets). Show each market as an index against it (100 = baseline), with amber/red thresholds.
@@ -189,7 +189,7 @@ Line references point to the loader (then still named `o2с_e2e_perf_monitor.py`
 - **Check:** whether this is by design (XI joined per country into the flow rows, as the screenshot suggests) or a gap. Document the view logic.
 
 ### 15. BigQuery schema and view SQL not in the repo
-- **Status:** in progress (2026-12-14): `o2c_window_samples` DDL and both view definitions (plus the previous `v_o2c_monthly_table`) are in `bigquery/`; still missing: DDL of `o2c_metric_snapshots` and `o2c_metric_names`
+- **Status:** done (2026-12-14): DDL of all three tables and both views is in `bigquery/` (exported from BigQuery through the service account)
 - **Fix:** export the DDL of `o2c_metric_snapshots`, `v_o2c_monthly_table` and `v_o2c_historical` (and the new daily table, item 2) into `bigquery/` in the repo. View changes for items 4, 5 and 12 should then be versioned.
 
 ### 16. Alert when a run fails or loads no rows

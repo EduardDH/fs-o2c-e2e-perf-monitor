@@ -1,4 +1,4 @@
--- v_o2c_monthly_table (proposed version, OPEN_ITEMS #3, #4)
+-- v_o2c_monthly_table (OPEN_ITEMS #3, #4, #9, #12)
 -- Changes against the deployed view:
 --   * XI uses xi_avg (seconds per message, Σ seconds ÷ Σ messages). The window
 --     sampler writes no median, and the median is no longer part of the Total.
@@ -18,6 +18,19 @@
 --         visible under CT (ASSUMPTION: TRNC runs on the TR jobs, not verified).
 --       - sd HU: no FPY1 payment jobs.  sd DE: no XI ob_system and no FPY1 jobs.
 -- Keep the region lists in sync with _REGION_FAN_OUT in o2c_e2e_perf_monitor.py.
+-- Dashboard columns added on top of the base query (2026-12-14, #12, #9, #2), so Looker needs no
+-- calculated fields:
+--   * <stage>_display (text): number with 3 decimals, 'n/a' stages as '–', expected but missing
+--     as 'no data'. xi_display gets the suffix ' ᴿ' for regional values (xi_scope <> 'country').
+--     total_display: total_complete_seconds, or 'incomplete'.
+--   * rank_complete: rank of the Total among complete rows per month and flow (1 = cheapest).
+--   * baseline_seconds: median total_complete_seconds across complete markets per month and flow.
+--     index_vs_baseline: 100 * total_complete_seconds / baseline_seconds (100 = baseline).
+--   * total_per_1000_orders: total_complete_seconds * 1000, for readable small values.
+--   * volume_band / volume_band_sort: order volume class (compare small markets with small ones).
+--   * xi_sample_days / xi_sample_note: number of distinct sample days of the month in
+--     o2c_window_samples; 0 = months loaded before the sampler (single-day sample).
+WITH base AS (
 WITH latest AS (
   SELECT * EXCEPT(rn) FROM (
     SELECT *, ROW_NUMBER() OVER (
@@ -106,3 +119,58 @@ UNNEST([STRUCT(ARRAY_TO_STRING(ARRAY_CONCAT(
   IF(j.printing_seconds  IS NULL AND 'printing'  NOT IN UNNEST(x.na_list), ['printing'],  []),
   IF(j.payment_seconds   IS NULL AND 'payment'   NOT IN UNNEST(x.na_list), ['payment'],   [])
 ), ',') AS missing_stages)]) AS m
+),
+samples AS (
+  SELECT sid, DATE_TRUNC(sample_date, MONTH) AS month, COUNT(DISTINCT sample_date) AS xi_sample_days
+  FROM `dh-fs-sap-development-8865.o2c_e2e_perf.o2c_window_samples`
+  GROUP BY sid, month
+),
+enriched AS (
+  SELECT b.*, COALESCE(sm.xi_sample_days, 0) AS xi_sample_days
+  FROM base b LEFT JOIN samples sm ON sm.sid = b.sid AND sm.month = b.month
+),
+ranked AS (
+  SELECT e.*,
+    IF(total_complete_seconds IS NOT NULL,
+       RANK() OVER (PARTITION BY month, flow, (total_complete_seconds IS NULL) ORDER BY total_complete_seconds), NULL) AS rank_complete,
+    PERCENTILE_CONT(total_complete_seconds, 0.5 IGNORE NULLS) OVER (PARTITION BY month, flow) AS baseline_seconds
+  FROM enriched e
+)
+SELECT
+  r.* ,
+  total_complete_seconds * 1000 AS total_per_1000_orders,
+  SAFE_DIVIDE(total_complete_seconds, baseline_seconds) * 100 AS index_vs_baseline,
+  CASE WHEN no_of_orders < 100000 THEN '1: < 100k'
+       WHEN no_of_orders < 1000000 THEN '2: 100k - 1M'
+       WHEN no_of_orders < 5000000 THEN '3: 1M - 5M'
+       ELSE '4: > 5M' END AS volume_band,
+  CASE WHEN no_of_orders < 100000 THEN 1 WHEN no_of_orders < 1000000 THEN 2
+       WHEN no_of_orders < 5000000 THEN 3 ELSE 4 END AS volume_band_sort,
+  CASE WHEN xi_sample_days = 0 THEN 'single-day sample'
+       WHEN xi_sample_days < 8 THEN CONCAT('thin sample (', CAST(xi_sample_days AS STRING), ' days)')
+       ELSE CONCAT('sample (', CAST(xi_sample_days AS STRING), ' days)') END AS xi_sample_note,
+  CASE WHEN xi_seconds IS NOT NULL THEN CONCAT(FORMAT('%.3f', xi_seconds), IF(xi_scope = 'country', '', ' ᴿ'))
+       WHEN CONTAINS_SUBSTR(na_stages, 'xi') THEN '–'
+       WHEN CONTAINS_SUBSTR(missing_stages, 'xi') THEN 'no data' ELSE '–' END AS xi_display,
+  CASE WHEN rating_seconds IS NOT NULL THEN FORMAT('%.3f', rating_seconds)
+       WHEN CONTAINS_SUBSTR(na_stages, 'rating') THEN '–'
+       WHEN CONTAINS_SUBSTR(missing_stages, 'rating') THEN 'no data'
+       ELSE '–' END AS rating_display,
+  CASE WHEN billing_seconds IS NOT NULL THEN FORMAT('%.3f', billing_seconds)
+       WHEN CONTAINS_SUBSTR(na_stages, 'billing') THEN '–'
+       WHEN CONTAINS_SUBSTR(missing_stages, 'billing') THEN 'no data'
+       ELSE '–' END AS billing_display,
+  CASE WHEN invoicing_seconds IS NOT NULL THEN FORMAT('%.3f', invoicing_seconds)
+       WHEN CONTAINS_SUBSTR(na_stages, 'invoicing') THEN '–'
+       WHEN CONTAINS_SUBSTR(missing_stages, 'invoicing') THEN 'no data'
+       ELSE '–' END AS invoicing_display,
+  CASE WHEN printing_seconds IS NOT NULL THEN FORMAT('%.3f', printing_seconds)
+       WHEN CONTAINS_SUBSTR(na_stages, 'printing') THEN '–'
+       WHEN CONTAINS_SUBSTR(missing_stages, 'printing') THEN 'no data'
+       ELSE '–' END AS printing_display,
+  CASE WHEN payment_seconds IS NOT NULL THEN FORMAT('%.3f', payment_seconds)
+       WHEN CONTAINS_SUBSTR(na_stages, 'payment') THEN '–'
+       WHEN CONTAINS_SUBSTR(missing_stages, 'payment') THEN 'no data'
+       ELSE '–' END AS payment_display,
+  IF(total_complete_seconds IS NOT NULL, FORMAT('%.3f', total_complete_seconds), 'incomplete') AS total_display
+FROM ranked r
